@@ -105,7 +105,9 @@ test('session expiry offers sign-in and settings preserve user permissions', asy
   await expect(page.getByRole('heading', { name: 'Your account' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Users', exact: true })).toHaveCount(0);
   await page.goto('/networks');
-  await expect(page.getByRole('heading', { name: 'Wired', exact: true })).toBeVisible();
+  const wired = page.locator('.network-card').filter({ hasText: 'Wired' });
+  await expect(wired).not.toHaveAttribute('open', '');
+  await wired.locator('summary').click();
   await expect(page.getByRole('link', { name: /Studio workstation/ })).toBeVisible();
   await page.goto('/');
   await expect(page.getByRole('button', { name: 'Refresh' })).toBeVisible();
@@ -155,4 +157,50 @@ test('controller rejection stays visible and retry clears both blocklists', asyn
   await page.screenshot({ path: testInfo.outputPath('05-preserved-network-access-desktop.png'), fullPage: true });
   await page.getByRole('link', { name: 'Back to devices' }).click();
   await expect(page.getByText('No devices match')).toBeVisible();
+});
+
+test('settings shares the toolbar, theme, and select styles with Angular views', async ({ page }, testInfo) => {
+  await login(page);
+  const desktopNav = page.getByRole('navigation', { name: 'Main navigation' });
+  const toolbar = page.getByRole('banner');
+  await toolbar.getByRole('combobox', { name: 'Appearance' }).selectOption('dark');
+  await desktopNav.getByRole('link', { name: 'Settings' }).click();
+  await expect(desktopNav.getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page');
+  await expect(toolbar.getByRole('combobox', { name: 'Appearance' })).toHaveValue('dark');
+  await expect(toolbar.getByRole('link', { name: 'Account settings for Alex' })).toBeVisible();
+  const settingsDropdown = page.locator('select[name="cookie_samesite"]');
+  await expect(settingsDropdown).toHaveClass(/nw-select/);
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/static/favicon.svg');
+  await expect(page.locator('.brand img')).toHaveAttribute('src', '/static/favicon.svg');
+  await page.screenshot({ path: testInfo.outputPath('settings-navy.png') });
+  await desktopNav.getByRole('link', { name: 'Devices' }).click();
+  await expect(toolbar.getByRole('combobox', { name: 'Appearance' })).toHaveValue('dark');
+  await expect(page.getByRole('combobox', { name: 'Status' })).toHaveClass(/nw-select/);
+});
+
+test('network cards all start closed and expand independently', async ({ page }, testInfo) => {
+  await login(page, '/networks');
+  const cards = page.locator('.network-card');
+  await expect(cards.first()).toBeVisible();
+  await expect(page.locator('.network-card[open]')).toHaveCount(0);
+  const workshop = cards.filter({ has: page.getByText('Workshop', { exact: true }) });
+  await workshop.locator('summary').first().focus();
+  await page.keyboard.press('Enter');
+  await expect(workshop.getByRole('link', { name: /Living room speaker/ })).toBeVisible();
+  await expect(page.locator('.network-card[open]')).toHaveCount(1);
+  const stacked = await cards.evaluateAll(items => {
+    const columns = new Map<number, DOMRect[]>();
+    for (const item of items) {
+      const rect = item.getBoundingClientRect();
+      columns.set(rect.x, [...(columns.get(rect.x) ?? []), rect]);
+    }
+    return columns.size === 2 && [...columns.values()].every(column =>
+      column.every((rect, index) => index === 0 || rect.top - column[index - 1].bottom <= 17)
+    );
+  });
+  expect(stacked).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath('networks-stacked.png'), fullPage: true });
+  await page.reload();
+  await expect(cards.first()).toBeVisible();
+  await expect(page.locator('.network-card[open]')).toHaveCount(0);
 });

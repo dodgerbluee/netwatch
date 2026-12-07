@@ -1,62 +1,5 @@
-<a class="skip" href="#main">Skip to content</a>
-<div class="layout">
-  <aside class="sidebar">
-    <a class="brand" href="/">
-      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
-      Netwatch
-    </a>
-    <nav class="nav desktop-nav" aria-label="Main navigation">
-      @for (link of links; track link.url) {
-        <a [href]="link.url" [class.active]="active(link.url)" [attr.aria-current]="active(link.url) ? 'page' : null">
-          <span class="icon" [class]="'icon ' + link.icon" aria-hidden="true"></span>{{ link.label }}
-        </a>
-      }
-    </nav>
-    <div class="sidebar-foot">
-      @if (inventory(); as data) {
-        <div class="enforcement" [class.enabled]="data.enforcement">
-          <span class="dot"></span><div><strong>Enforcement {{ data.enforcement ? 'on' : 'off' }}</strong>
-          <small>{{ data.enforcement ? 'Policy rules can auto-block' : 'Automatic blocking is disabled' }}</small></div>
-        </div>
-      }
-    </div>
-    <details class="mobile-nav">
-      <summary><span class="icon menu" aria-hidden="true"></span><span class="sr-only">Menu</span></summary>
-      <nav class="nav" aria-label="Mobile navigation">
-        @for (link of links; track link.url) {
-          <a [href]="link.url" [class.active]="active(link.url)" [attr.aria-current]="active(link.url) ? 'page' : null">
-            <span class="icon" [class]="'icon ' + link.icon" aria-hidden="true"></span>{{ link.label }}
-          </a>
-        }
-      </nav>
-    </details>
-  </aside>
-
-  <div class="workspace">
-    <header class="topbar">
-      <span class="location">{{ headings[page] }}</span>
-      <div class="tools">
-        <label class="theme-control">
-          <span class="icon sun" aria-hidden="true"></span><span class="sr-only">Appearance</span>
-          <select [value]="theme()" (change)="setTheme($any($event.target).value)">
-            <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
-          </select>
-        </label>
-        @if (inventory(); as data) {
-          <a class="profile" href="/settings" [attr.aria-label]="'Account settings for ' + data.user">
-            <span class="avatar" aria-hidden="true">{{ data.user.slice(0, 1).toUpperCase() }}</span>
-            <span class="profile-name">{{ data.user }}</span>
-          </a>
-        }
-      </div>
-    </header>
-
-    <main id="main" tabindex="-1">
-      @if (inventory(); as data) {
-        <div class="mobile-enforcement" [class.enabled]="data.enforcement">
-          <span class="dot"></span>Enforcement {{ data.enforcement ? 'on' : 'off' }}
-        </div>
-      }
+<nw-shell [attr.user]="inventory()?.user ?? null" [attr.enforcement]="inventory()?.enforcement ?? null">
+  <main id="main" tabindex="-1">
       @if (error()) {
         <section class="empty panel" role="alert">
           <h1>{{ authLink() ? 'Sign-in required' : 'Couldn’t load this page' }}</h1>
@@ -104,19 +47,19 @@
                   @if (activeFilterCount()) { <span class="badge">{{ activeFilterCount() }}</span> }
                 </button>
                 <div id="device-filters" class="filter-options" [class.expanded]="filtersExpanded()">
-                <label>Status<select [value]="param('status')" (change)="setParam('status', $any($event.target).value)">
+                <label>Status<select class="nw-select" [value]="param('status')" (change)="setParam('status', $any($event.target).value)">
                   <option value="">All statuses</option>
                   @for (status of ['unapproved', 'known', 'flagged', 'blocked']; track status) {
                     <option [value]="status">{{ statusLabels[status] }}</option>
                   }
                 </select></label>
-                <label>Presence<select [value]="param('online')" (change)="setParam('online', $any($event.target).value)">
+                <label>Presence<select class="nw-select" [value]="param('online')" (change)="setParam('online', $any($event.target).value)">
                   <option value="">Any presence</option><option value="online">Online</option><option value="offline">Offline</option>
                 </select></label>
-                <label>Connection<select [value]="param('conn')" (change)="setParam('conn', $any($event.target).value)">
+                <label>Connection<select class="nw-select" [value]="param('conn')" (change)="setParam('conn', $any($event.target).value)">
                   <option value="">Any connection</option><option value="wireless">Wi-Fi</option><option value="wired">Wired</option><option value="unknown">Unknown</option>
                 </select></label>
-                <label>Owner<select [value]="param('owner')" (change)="setParam('owner', $any($event.target).value)">
+                <label>Owner<select class="nw-select" [value]="param('owner')" (change)="setParam('owner', $any($event.target).value)">
                   <option value="">All owners</option><option value="__none__">No owner</option>
                   @for (owner of inventory()?.owners ?? []; track owner) { <option [value]="owner" [selected]="param('owner') === owner">{{ owner }}</option> }
                 </select></label>
@@ -233,7 +176,7 @@
                       <form class="stack" (submit)="submitDevice($event, 'approve')">
                         <label>Device name<input name="name" [value]="device.name" placeholder="Optional name"></label>
                         <label>Owner<input name="owner" [value]="device.owner" list="owners" placeholder="Optional owner"></label>
-                        <label>Device type<select name="kind" [value]="device.kind === 'unknown' ? 'personal' : device.kind">
+                        <label>Device type<select class="nw-select" name="kind" [value]="device.kind === 'unknown' ? 'personal' : device.kind">
                           @for (kind of kinds; track kind) { <option [value]="kind" [selected]="(device.kind === 'unknown' ? 'personal' : device.kind) === kind">{{ kind | titlecase }}</option> }
                         </select></label>
                         @if (approvalNetworks(device).length) {
@@ -272,11 +215,12 @@
               <a class="button" href="/policies">Manage policies</a></div>
             <div class="network-grid">
               @for (network of networks(); track network.policy.id) {
-                <section class="panel section">
-                  <div class="section-heading"><div><h2>{{ network.policy.internal_name || network.policy.ssid }}</h2>
-                    @if (network.policy.internal_name) { <p>{{ network.policy.ssid }}</p> }</div>
-                    <span class="badge known">{{ network.online.length }} online</span>
-                  </div>
+                <details class="panel network-card">
+                  <summary><span><span class="network-name">{{ network.policy.internal_name || network.policy.ssid }}</span>
+                    @if (network.policy.internal_name) { <small>{{ network.policy.ssid }}</small> }</span>
+                    <span class="badge" [class.known]="network.online.length">{{ network.online.length }} online</span>
+                  </summary>
+                  <div class="network-body">
                   @for (device of network.online; track device.mac) {
                     <a class="item item-link" [href]="deviceUrl(device.mac)"><strong>{{ deviceName(device) }}</strong><span class="mono">{{ device.last_ip || device.mac }}</span></a>
                   } @empty { <p class="muted">No devices online on this network.</p> }
@@ -287,13 +231,17 @@
                       }
                     </details>
                   }
-                </section>
+                  </div>
+                </details>
               }
-              <section class="panel section"><div class="section-heading"><h2>Wired</h2><span class="badge">{{ wired().length }} devices</span></div>
-                @for (device of wired(); track device.mac) {
-                  <a class="item item-link" [href]="deviceUrl(device.mac)"><strong>{{ deviceName(device) }}</strong><span>{{ device.is_online ? 'Online' : 'Offline' }}</span></a>
-                } @empty { <p class="muted">No wired devices recorded.</p> }
-              </section>
+              <details class="panel network-card">
+                <summary><span class="network-name">Wired</span><span class="badge">{{ wired().length }} {{ wired().length === 1 ? 'device' : 'devices' }}</span></summary>
+                <div class="network-body">
+                  @for (device of wired(); track device.mac) {
+                    <a class="item item-link" [href]="deviceUrl(device.mac)"><strong>{{ deviceName(device) }}</strong><span>{{ device.is_online ? 'Online' : 'Offline' }}</span></a>
+                  } @empty { <p class="muted">No wired devices recorded.</p> }
+                </div>
+              </details>
             </div>
           }
 
@@ -352,10 +300,10 @@
               @if (param('q') || param('event') || param('network')) { <button class="quiet" type="button" (click)="clearFilters()">Clear filters</button> }</div>
               <div class="filters">
                 <label>Search events<input type="search" [value]="param('q')" placeholder="Device name or MAC" (input)="setParam('q', $any($event.target).value, true)"></label>
-                <label>Event<select [value]="param('event')" (change)="setParam('event', $any($event.target).value)">
+                <label>Event<select class="nw-select" [value]="param('event')" (change)="setParam('event', $any($event.target).value)">
                   <option value="">All events</option>@for (kind of mqttKinds(); track kind) { <option [value]="kind" [selected]="param('event') === kind">{{ kind.replace('_', ' ') | titlecase }}</option> }
                 </select></label>
-                <label>Network<select [value]="param('network')" (change)="setParam('network', $any($event.target).value)">
+                <label>Network<select class="nw-select" [value]="param('network')" (change)="setParam('network', $any($event.target).value)">
                   <option value="">All networks</option>@for (network of mqttNetworks(); track network) { <option [value]="network" [selected]="param('network') === network">{{ network }}</option> }
                 </select></label>
               </div>
@@ -375,9 +323,8 @@
           }
         }
       }
-    </main>
-  </div>
-</div>
+  </main>
+</nw-shell>
 
 <dialog #dialog aria-labelledby="confirm-title" (close)="confirm.set(null)">
   @if (confirm(); as choice) {

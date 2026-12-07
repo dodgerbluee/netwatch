@@ -32,7 +32,7 @@
     <label class="text-[10px] uppercase tracking-wide text-slate-500 font-medium">Event</label>
     <div class="relative">
       <select id="mqtt-event"
-              class="appearance-none bg-slate-950 border border-slate-700 rounded-lg pl-3 pr-8 py-2 text-sm
+              class="nw-select appearance-none bg-slate-950 border border-slate-700 rounded-lg pl-3 pr-8 py-2 text-sm
                      focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 focus:outline-none cursor-pointer transition-colors">
         <option value="">All events</option>
         {% for k in ns.kinds | sort %}
@@ -47,7 +47,7 @@
     <label class="text-[10px] uppercase tracking-wide text-slate-500 font-medium">Network</label>
     <div class="relative">
       <select id="mqtt-network"
-              class="appearance-none bg-slate-950 border border-slate-700 rounded-lg pl-3 pr-8 py-2 text-sm
+              class="nw-select appearance-none bg-slate-950 border border-slate-700 rounded-lg pl-3 pr-8 py-2 text-sm
                      focus:border-emerald-500/50 focus:ring-1 focus:ring-emerald-500/20 focus:outline-none cursor-pointer transition-colors">
         <option value="">All networks</option>
         {% for n in ns.networks | sort %}
