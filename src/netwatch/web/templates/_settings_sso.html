@@ -35,7 +35,7 @@
         <label class="block">
           <span class="text-slate-400 text-xs">Kind</span>
           <select name="kind"
-                  class="mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1">
+                  class="nw-select mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1">
             {% for k in OAuthProviderKind %}
               <option value="{{ k.value }}" {% if k == p.kind %}selected{% endif %}>{{ k.value }}</option>
             {% endfor %}
@@ -121,7 +121,7 @@
       <label class="block">
         <span class="text-slate-400 text-xs">Kind</span>
         <select name="kind"
-                class="mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1">
+                class="nw-select mt-0.5 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1">
           {% for k in OAuthProviderKind %}
             <option value="{{ k.value }}">{{ k.value }}</option>
           {% endfor %}

@@ -2,7 +2,10 @@
 {% block title %}Settings · netwatch{% endblock %}
 
 {% block content %}
-<h1 class="text-2xl font-bold mb-4">Settings</h1>
+<div class="settings-heading">
+  <h1>Settings</h1>
+  <form action="/logout" method="post"><button class="settings-sign-out">Sign out</button></form>
+</div>
 
 <div class="columns-1 lg:columns-2 gap-6">
 
@@ -229,7 +232,7 @@
         <label class="block">
           <span class="text-slate-400">SameSite</span>
           <select name="cookie_samesite"
-                  class="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5">
+                  class="nw-select mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5">
             <option value="lax" {{ 'selected' if auth_settings.cookie_samesite == 'lax' else '' }}>Lax</option>
             <option value="strict" {{ 'selected' if auth_settings.cookie_samesite == 'strict' else '' }}>Strict</option>
             <option value="none" {{ 'selected' if auth_settings.cookie_samesite == 'none' else '' }}>None</option>
