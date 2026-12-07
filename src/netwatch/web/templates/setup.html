@@ -6,12 +6,14 @@
   <title>Set up netwatch</title>
   <script src="/static/tailwind.js"></script>
   <script src="/static/appearance.js"></script>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/shell.css">
   <link rel="stylesheet" href="/static/bridge.css">
 </head>
 <body class="min-h-screen flex items-center justify-center px-4">
   <main class="bridge-auth max-w-md w-full bg-slate-900/80 border border-slate-800 rounded-xl p-6 space-y-4">
-    <div class="flex items-center justify-between gap-2 flex-wrap"><span class="bridge-brand"><span class="bridge-mark" aria-hidden="true"><i></i><i></i><i></i></span> Netwatch</span><label class="bridge-theme">Appearance
-        <select data-theme-picker><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+    <div class="flex items-center justify-between gap-2 flex-wrap"><span class="bridge-brand"><img src="/static/favicon.svg" width="36" height="36" alt=""> Netwatch</span><label class="bridge-theme">Appearance
+        <select class="nw-select" data-theme-picker><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
       </label></div>
     <h1 class="text-2xl font-bold">Set up Netwatch</h1>
     <p class="text-sm text-slate-400">
