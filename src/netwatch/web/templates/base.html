@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="bg-slate-950 text-slate-100">
+<html lang="en" class="nw-bridge">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -7,48 +7,33 @@
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/tailwind.js"></script>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+  <script src="/static/appearance.js"></script>
+  <link rel="stylesheet" href="/static/bridge.css">
 </head>
 <body class="min-h-screen">
-  <nav class="border-b border-slate-800 bg-slate-900/80 backdrop-blur">
-    <div class="max-w-[90%] mx-auto px-4 py-3 flex items-center justify-between gap-4 flex-wrap">
-      <a href="/" class="text-lg font-semibold tracking-tight">📡 netwatch</a>
-      <div class="flex items-center gap-3 text-sm flex-wrap">
-        <a href="/" class="hover:text-emerald-400">Devices</a>
-        <a href="/networks" class="hover:text-emerald-400">Networks</a>
-        <a href="/policies" class="hover:text-emerald-400">Policies</a>
-        <a href="/history" class="hover:text-emerald-400">History</a>
-        <a href="/mqtt" class="hover:text-emerald-400">MQTT</a>
-
-        <a
-          href="/export"
-          class="px-2 py-1 rounded-md border border-slate-700 text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300 text-xs"
-          title="Download a consistent SQLite snapshot"
-        >Export</a>
-
-        <button
-          class="px-2 py-1 rounded-md border border-slate-700 text-slate-300 hover:border-amber-500/40 hover:text-amber-300 text-xs"
-          onclick="let m=document.getElementById('import-modal');m.classList.remove('hidden');m.style.display=''"
-          title="Replace the database from a snapshot file"
-        >Import</button>
-
-        <span class="text-slate-500">v{{ request.app.version }}</span>
-        {% set me = request.state.user if request.state and request.state.user is defined else None %}
-        {% if me %}
-          <a href="/settings" class="text-xs text-slate-400 hover:text-emerald-400" title="{{ me.username }}">
-            {{ me.display_name or me.username }}
-          </a>
-          <form action="/logout" method="post" class="inline">
-            <button class="text-xs text-slate-500 hover:text-rose-300 underline-offset-2 hover:underline">logout</button>
-          </form>
+  <header class="bridge-nav">
+    <div class="bridge-nav-inner">
+      <a href="/" class="bridge-brand"><span class="bridge-mark" aria-hidden="true"><i></i><i></i><i></i></span> Netwatch</a>
+      <nav class="bridge-links" aria-label="Main navigation">
+        {% for url, label in [('/', 'Devices'), ('/networks', 'Networks'), ('/policies', 'Policies'), ('/history', 'Activity'), ('/settings', 'Settings')] %}
+          <a href="{{ url }}"{% if request.url.path == url %} aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+      </nav>
+      <div class="bridge-account">
+        <label class="bridge-theme">Appearance
+        <select data-theme-picker><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+      </label>
+        {% if request.state.user is defined %}
+          <form action="/logout" method="post"><button>Sign out</button></form>
         {% endif %}
       </div>
     </div>
-  </nav>
+  </header>
 
   <!-- Import modal -->
-  <div id="import-modal" class="hidden fixed inset-0 bg-black/70 z-50 flex items-center justify-center p-4" style="display:none">
+  <dialog id="import-modal" aria-labelledby="restore-title" class="bg-transparent p-3 max-w-lg w-full backdrop:bg-black/60">
     <div class="bg-slate-900 border border-slate-700 rounded-lg max-w-md w-full p-6 space-y-4">
-      <h2 class="text-lg font-bold">Import database</h2>
+      <h2 id="restore-title" class="text-lg font-bold">Import database</h2>
       <p class="text-sm text-slate-300">
         This will <span class="text-rose-300">replace every device, sighting, and policy</span>
         in this instance. A safety copy of the current DB is saved as
@@ -56,6 +41,7 @@
       </p>
       <form hx-post="/import"
             hx-target="#import-status"
+            hx-on::response-error="document.getElementById('import-status').textContent = new DOMParser().parseFromString(event.detail.xhr.responseText, 'text/html').body.textContent.trim() || 'Import failed.'"
             hx-swap="innerHTML"
             hx-encoding="multipart/form-data"
             class="space-y-3">
@@ -69,11 +55,11 @@
           <input type="text" name="confirm" required autocomplete="off"
                  class="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono" />
         </label>
-        <div id="import-status" class="text-xs"></div>
+        <div id="import-status" class="text-xs" role="status"></div>
         <div class="flex justify-end gap-2">
           <button type="button"
                   class="px-3 py-1.5 rounded-md border border-slate-700 text-slate-300 hover:border-slate-500 text-sm"
-                  onclick="let m=document.getElementById('import-modal');m.classList.add('hidden');m.style.display='none'">
+                  onclick="document.getElementById('import-modal').close()">
             Cancel
           </button>
           <button type="submit"
@@ -83,13 +69,17 @@
         </div>
       </form>
     </div>
-  </div>
+  </dialog>
 
   <main class="max-w-[90%] mx-auto px-4 py-6">
     {% block content %}{% endblock %}
   </main>
 
   <div id="modal-root"></div>
+  <section class="bridge-storage" aria-label="Database snapshots">
+    <a href="/export">Export database</a>
+    <button type="button" onclick="document.getElementById('import-modal').showModal()">Import database</button>
+  </section>
 
   <footer class="max-w-[90%] mx-auto px-4 py-6 text-xs text-slate-500">
     enforcement:

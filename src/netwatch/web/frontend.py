@@ -1,0 +1,112 @@
+"""Same-origin data and entry points for the Angular frontend."""
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy import select
+
+from netwatch.db.models import Action, Device
+from netwatch.db.repository import (
+    get_device,
+    list_actions_with_names,
+    list_owners,
+    list_policies,
+    recent_sightings,
+)
+from netwatch.db.session import session_scope
+from netwatch.mac import normalize_mac
+
+DEVICE_FIELDS = (
+    "mac name hostname oui kind owner status allowed_ssids notes last_ssid last_ip "
+    "last_ap_mac last_seen_at first_seen_at connection_type is_online"
+)
+POLICY_FIELDS = (
+    "id ssid internal_name vlan allow_kinds allow_owners auto_block_unknown "
+    "block_wrong_ssid description"
+)
+SIGHTING_FIELDS = "id mac event ssid ip ap_mac rssi observed_at"
+ACTION_FIELDS = "id mac ssid kind result reason context created_at"
+
+
+def fields(row: Any, columns: str) -> dict[str, Any]:
+    result = {}
+    for name in columns.split():
+        value = getattr(row, name)
+        if isinstance(value, datetime) and value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        result[name] = value
+    return result
+
+
+def register_frontend(app: FastAPI, index: Path) -> None:
+    if index.is_file():
+
+        async def render_frontend() -> FileResponse:
+            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+
+        for path in ("/", "/networks", "/policies", "/history", "/mqtt", "/device/{mac}"):
+            app.add_api_route(path, render_frontend, include_in_schema=False)
+
+    @app.get("/api/ui/inventory")
+    async def inventory(request: Request) -> dict[str, Any]:
+        async with session_scope() as session:
+            devices = (
+                await session.scalars(
+                    select(Device).order_by(
+                        Device.is_online.desc(), Device.last_seen_at.desc().nullslast(), Device.mac
+                    )
+                )
+            ).all()
+            policies = await list_policies(session)
+            owners = await list_owners(session)
+        user = request.state.user
+        return {
+            "devices": [fields(device, DEVICE_FIELDS) for device in devices],
+            "policies": [fields(policy, POLICY_FIELDS) for policy in policies],
+            "owners": owners,
+            "user": user.display_name or user.username,
+            "enforcement": app.state.settings.enforcement_enabled,
+        }
+
+    @app.get("/api/ui/device/{mac}")
+    async def device_detail(mac: str) -> dict[str, Any]:
+        mac = normalize_mac(mac)
+        async with session_scope() as session:
+            device = await get_device(session, mac)
+            if device is None:
+                raise HTTPException(404, "Device not found")
+            sightings = await recent_sightings(session, mac=mac, limit=25)
+            actions = (
+                await session.scalars(
+                    select(Action)
+                    .where(Action.mac == mac)
+                    .order_by(Action.created_at.desc())
+                    .limit(25)
+                )
+            ).all()
+        return {
+            "device": fields(device, DEVICE_FIELDS),
+            "sightings": [fields(sighting, SIGHTING_FIELDS) for sighting in sightings],
+            "actions": [fields(action, ACTION_FIELDS) for action in actions],
+        }
+
+    @app.get("/api/ui/history")
+    async def history(mac: str | None = None) -> list[dict[str, Any]]:
+        async with session_scope() as session:
+            sightings = await recent_sightings(session, mac=mac, limit=200)
+        return [fields(sighting, SIGHTING_FIELDS) for sighting in sightings]
+
+    @app.get("/api/ui/mqtt")
+    async def mqtt() -> list[dict[str, Any]]:
+        async with session_scope() as session:
+            rows = await list_actions_with_names(session, since=timedelta(hours=48))
+        return [fields(row["action"], ACTION_FIELDS) | {"name": row["device_name"]} for row in rows]
+
+
+def mutation_response(request: Request) -> JSONResponse:
+    return JSONResponse(
+        {"ok": True, "controller_ok": getattr(request.state, "controller_ok", None)}
+    )
