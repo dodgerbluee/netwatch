@@ -1,21 +1,26 @@
 <!DOCTYPE html>
-<html lang="en" class="bg-slate-950 text-slate-100">
+<html lang="en" class="nw-bridge">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Set up netwatch</title>
   <script src="/static/tailwind.js"></script>
+  <script src="/static/appearance.js"></script>
+  <link rel="stylesheet" href="/static/bridge.css">
 </head>
 <body class="min-h-screen flex items-center justify-center px-4">
-  <main class="max-w-md w-full bg-slate-900/80 border border-slate-800 rounded-xl p-6 space-y-4">
-    <h1 class="text-2xl font-bold">📡 First-run setup</h1>
+  <main class="bridge-auth max-w-md w-full bg-slate-900/80 border border-slate-800 rounded-xl p-6 space-y-4">
+    <div class="flex items-center justify-between gap-2 flex-wrap"><span class="bridge-brand"><span class="bridge-mark" aria-hidden="true"><i></i><i></i><i></i></span> Netwatch</span><label class="bridge-theme">Appearance
+        <select data-theme-picker><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
+      </label></div>
+    <h1 class="text-2xl font-bold">Set up Netwatch</h1>
     <p class="text-sm text-slate-400">
       Create the initial admin account for this netwatch instance. After this,
       only admins can create new users from Settings.
     </p>
 
     {% if error %}
-      <div class="text-sm text-rose-300 bg-rose-500/10 border border-rose-500/40 rounded-md px-3 py-2">
+      <div role="alert" class="text-sm text-rose-300 bg-rose-500/10 border border-rose-500/40 rounded-md px-3 py-2">
         {{ error }}
       </div>
     {% endif %}

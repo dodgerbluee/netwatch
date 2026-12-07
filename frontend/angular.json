@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "projects": {
+    "netwatch": {
+      "projectType": "application",
+      "root": "",
+      "sourceRoot": "src",
+      "architect": {
+        "build": {
+          "builder": "@angular/build:application",
+          "options": {
+            "browser": "src/main.ts",
+            "index": "src/index.html",
+            "tsConfig": "tsconfig.json",
+            "styles": ["src/styles.css"],
+            "outputPath": "../src/netwatch/web/static/frontend",
+            "deployUrl": "/static/frontend/browser/",
+            "outputHashing": "all"
+          }
+        }
+      }
+    }
+  },
+  "cli": {"analytics": false}
+}
