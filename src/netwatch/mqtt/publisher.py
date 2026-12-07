@@ -16,7 +16,6 @@ from netwatch.logging import get_logger
 from netwatch.mac import normalize_mac
 from netwatch.mqtt.bus import subscribe_decisions
 from netwatch.mqtt.discovery import binary_sensor, sensor
-from netwatch.policy.engine import PolicyEngine
 from netwatch.policy.rules import NOTIFY_VERDICTS, Verdict
 
 log = get_logger(__name__)
@@ -101,10 +100,9 @@ async def run_mqtt_bridge(settings: Settings) -> None:
                 await client.subscribe(_topic(base, "cmd/+"), qos=1)
 
                 # 6. Run pub + sub loops concurrently.
-                engine = PolicyEngine(settings)
                 await asyncio.gather(
                     _decision_loop(client, base),
-                    _command_loop(client, base, engine, settings),
+                    _command_loop(client, base, settings),
                     _periodic_counts_loop(client, base),
                 )
         except aiomqtt.MqttError as exc:
@@ -212,7 +210,8 @@ async def _decision_loop(client: aiomqtt.Client, base: str) -> None:
             "verdict": de.decision.verdict.value,
             "severity": de.decision.severity,
             "reason": de.decision.reason,
-            "blocked": de.decision.should_block,
+            "blocked": de.blocked,
+            "block_requested": de.decision.should_block,
             "observed_at": de.event.observed_at.isoformat(),
         }
         await client.publish(
@@ -284,7 +283,7 @@ async def _publish_counts(client: aiomqtt.Client, base: str) -> None:
         counts: dict[DeviceStatus, int] = {}
         for status in DeviceStatus:
             res = await session.execute(
-                select(func.count(Device.mac)).where(Device.status == status)
+                select(func.count(Device.mac)).where(Device.controller_blocked.is_(True) if status == DeviceStatus.BLOCKED else Device.status == status)
             )
             counts[status] = int(res.scalar_one())
     for status, n in counts.items():
@@ -299,7 +298,7 @@ async def _publish_counts(client: aiomqtt.Client, base: str) -> None:
 
 
 async def _command_loop(
-    client: aiomqtt.Client, base: str, engine: PolicyEngine, settings: Settings
+    client: aiomqtt.Client, base: str, settings: Settings
 ) -> None:
     """Handle incoming `netwatch/cmd/<verb>` messages."""
 
@@ -317,66 +316,22 @@ async def _command_loop(
         if not mac:
             continue
 
-        if verb == "unblock":
-            await engine.unblock(mac)
-        elif verb == "approve":
-            from netwatch.db.models import ActionKind, ActionResult, DeviceKind
-            from netwatch.db.repository import get_device, record_action, set_known
+        from netwatch.db.models import DeviceKind
+        from netwatch.policy.access import change_access
 
-            ssids = list(payload.get("allowed_ssids", []))
-            async with session_scope() as session:
-                device = await get_device(session, mac)
-                if device is None:
-                    log.warning("mqtt.approve.not_found", mac=mac)
-                    continue
-                await set_known(
-                    session,
-                    mac,
+        try:
+            if verb in {"unblock", "flag"}:
+                await change_access(settings, mac, verb, source="mqtt")
+            elif verb == "approve":
+                ssids = payload.get("allowed_ssids", [])
+                if not isinstance(ssids, list) or not all(isinstance(value, str) for value in ssids):
+                    raise ValueError("allowed_ssids must be a list of strings")
+                await change_access(
+                    settings, mac, "approve", source="mqtt", ssids=ssids,
                     kind=DeviceKind(payload.get("kind", "personal")),
-                    owner=payload.get("owner", ""),
-                    allowed_ssids=ssids,
-                    name=payload.get("name"),
+                    owner=payload.get("owner", ""), name=payload.get("name") or "",
                 )
-
-            unifi_ok = True
-            if settings.unifi.configured:
-                unifi_ok = await engine.unblock(mac)
-                if ssids:
-                    from netwatch.unifi.client import UnifiClient
-                    try:
-                        async with UnifiClient(settings.unifi) as unifi:
-                            await unifi.enforce_ssid_restrictions(mac, ssids)
-                    except Exception:  # noqa: BLE001
-                        unifi_ok = False
-                        log.warning("mqtt.approve.ssid_restrict_failed", mac=mac)
-                        try:
-                            async with UnifiClient(settings.unifi) as unifi:
-                                await unifi.block_client(mac)
-                        except Exception:  # noqa: BLE001
-                            pass
-
-            async with session_scope() as session:
-                await record_action(
-                    session,
-                    mac=mac,
-                    ssid=",".join(ssids),
-                    kind=ActionKind.APPROVE,
-                    result=ActionResult.OK if unifi_ok else ActionResult.FAILED,
-                    reason="manual approve",
-                    context={
-                        "allowed_ssids": ssids,
-                        "source": "mqtt",
-                        "unifi_ok": unifi_ok,
-                    },
-                )
-        elif verb == "flag":
-            await _set_flagged(mac)
-        else:
-            log.warning("mqtt.cmd.unknown", verb=verb)
-
-
-async def _set_flagged(mac: str) -> None:
-    from netwatch.db.repository import set_status
-
-    async with session_scope() as session:
-        await set_status(session, mac, DeviceStatus.FLAGGED)
+            else:
+                log.warning("mqtt.cmd.unknown", verb=verb)
+        except (ValueError, LookupError) as exc:
+            log.warning("mqtt.cmd.rejected", verb=verb, mac=mac, error=str(exc))

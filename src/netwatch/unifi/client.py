@@ -13,6 +13,7 @@ re-authenticates on 401.
 
 from __future__ import annotations
 
+import asyncio
 import ssl
 from collections.abc import AsyncIterator
 from typing import Any
@@ -54,7 +55,11 @@ class UnifiClient:
             timeout=httpx.Timeout(15.0, connect=5.0),
             follow_redirects=True,
         )
-        await self._login()
+        try:
+            await self._login()
+        except BaseException:
+            await self._client.aclose()
+            raise
         return self
 
     async def __aexit__(self, *_: object) -> None:
@@ -149,43 +154,75 @@ class UnifiClient:
         )
 
     async def enforce_ssid_restrictions(
-        self, mac: str, allowed_ssids: list[str]
+        self, mac: str, denied_ssids: set[str], *, only_ssid: str | None = None,
+        required_allow: set[str] | None = None, required_deny: set[str] | None = None,
     ) -> None:
-        """Add MAC to deny list of every SSID not in allowed_ssids.
-
-        If allowed_ssids is empty, remove from all deny lists (no restrictions).
-        Skips WLANs with an existing allow-list policy to avoid overwriting them.
-        """
-        mac_lower = normalize_mac(mac)
+        """Reconcile one MAC while preserving other entries and manual allow-lists."""
+        mac = normalize_mac(mac)
         wlans = await self.list_wlans()
-        allowed_lower = {s.lower() for s in allowed_ssids}
-
+        if only_ssid is not None:
+            wlans = [wlan for wlan in wlans if wlan.get("name") == only_ssid]
+            if not wlans:
+                raise RuntimeError("UniFi did not return the requested WLAN")
+        names = {wlan.get("name") for wlan in wlans}
+        if ((required_deny or set()) | (required_allow or set())) - names:
+            raise RuntimeError("UniFi did not return one or more explicitly configured WLANs")
+        expected: dict[str, bool] = {}
         for wlan in wlans:
             wlan_id = wlan["_id"]
-            wlan_name = (wlan.get("name") or "").lower()
-            current_list = [normalize_mac(m) for m in list(wlan.get("mac_filter_list") or [])]
-            current_policy = wlan.get("mac_filter_policy", "deny")
-            filter_enabled = wlan.get("mac_filter_enabled", False)
-
-            # Don't touch WLANs with a manually-configured allow-list.
-            if filter_enabled and current_policy == "allow":
-                log.debug("unifi.mac_filter.skip_allow_list", ssid=wlan["name"])
+            name = wlan.get("name") or ""
+            entries = list(wlan.get("mac_filter_list") or [])
+            present = any(normalize_mac(entry) == mac for entry in entries)
+            policy = wlan.get("mac_filter_policy", "deny")
+            enabled = wlan.get("mac_filter_enabled", False)
+            deny = name in denied_ssids
+            if policy == "allow":
+                conflict = (
+                    deny and (only_ssid is not None or name in (required_deny or set()))
+                    and (not enabled or present)
+                ) or (not deny and name in (required_allow or set()) and enabled and not present)
+                if conflict:
+                    raise RuntimeError(f"UniFi allow-list controls access to {name}")
                 continue
+            if policy != "deny":
+                raise RuntimeError(f"Unsupported UniFi MAC filter policy for {name}")
+            if deny:
+                if not present:
+                    entries.append(mac)
+                if not present or not enabled:
+                    if not await self._update_wlan_deny_list(wlan_id, entries, policy):
+                        raise RuntimeError(f"UniFi rejected the WLAN restriction for {name}")
+                    expected[wlan_id] = True
+            elif present:
+                entries = [entry for entry in entries if normalize_mac(entry) != mac]
+                if enabled:
+                    ok = await self._update_wlan_deny_list(wlan_id, entries, policy)
+                else:
+                    ok = await self._put(
+                        f"/proxy/network/api/s/{self._settings.site}/rest/wlanconf/{wlan_id}",
+                        json={"mac_filter_list": entries},
+                    )
+                if not ok:
+                    raise RuntimeError(f"UniFi rejected removal from the WLAN deny-list for {name}")
+                expected[wlan_id] = False
 
-            if allowed_ssids and wlan_name not in allowed_lower:
-                if mac_lower not in current_list:
-                    current_list.append(mac_lower)
-                    await self._update_wlan_deny_list(wlan_id, current_list, current_policy)
-                    log.info("unifi.mac_filter.denied", mac=mac, ssid=wlan["name"])
-            else:
-                if mac_lower in current_list:
-                    current_list.remove(mac_lower)
-                    await self._update_wlan_deny_list(wlan_id, current_list, current_policy)
-                    log.info("unifi.mac_filter.allowed", mac=mac, ssid=wlan["name"])
+        if expected:
+            for delay in (0, 0.2, 0.5):
+                await asyncio.sleep(delay)
+                observed = {wlan["_id"]: wlan for wlan in await self.list_wlans()}
+                if all(
+                    wlan_id in observed and self._wlan_matches(observed[wlan_id], mac, deny)
+                    for wlan_id, deny in expected.items()
+                ):
+                    return
+            raise RuntimeError("UniFi WLAN changes could not be verified")
 
-    async def clear_ssid_restrictions(self, mac: str) -> None:
-        """Remove MAC from all WLAN deny lists."""
-        await self.enforce_ssid_restrictions(mac, allowed_ssids=[])
+    @staticmethod
+    def _wlan_matches(wlan: dict[str, Any], mac: str, deny: bool) -> bool:
+        if wlan.get("mac_filter_policy", "deny") != "deny":
+            return False
+        present = any(normalize_mac(entry) == mac for entry in wlan.get("mac_filter_list") or [])
+        return present == deny and (not deny or bool(wlan.get("mac_filter_enabled")))
 
     # ----- REST: block / unblock ----------------------------------------
 
@@ -201,7 +238,16 @@ class UnifiClient:
             json={"cmd": cmd, "mac": normalize_mac(mac)},
         )
         log.info("unifi.stamgr", cmd=cmd, mac=mac, ok=ok)
-        return ok
+        if not ok:
+            return False
+        expected = cmd == "block-sta"
+        for delay in (0, 0.2, 0.5):
+            await asyncio.sleep(delay)
+            users = await self.list_known_clients()
+            blocked = observed_block_states(users).get(mac)
+            if blocked == expected:
+                return True
+        return False
 
     # ----- WebSocket: events --------------------------------------------
 
@@ -273,7 +319,12 @@ class UnifiClient:
             await self._login()
             resp = await self._client.get(path, headers=self._headers())
         resp.raise_for_status()
-        return resp.json()
+        payload = self._network_payload(resp)
+        if not isinstance(payload.get("data"), list) or not all(
+            isinstance(row, dict) for row in payload["data"]
+        ):
+            raise RuntimeError("UniFi response omitted its data list")
+        return payload
 
     async def _put(self, path: str, *, json: dict[str, Any]) -> bool:
         assert self._client is not None
@@ -281,13 +332,10 @@ class UnifiClient:
         if resp.status_code == 401:
             await self._login()
             resp = await self._client.put(path, headers=self._headers(), json=json)
-        if resp.status_code >= 400:
-            log.warning(
-                "unifi.put.failed",
-                path=path,
-                status=resp.status_code,
-                body=resp.text[:200],
-            )
+        try:
+            self._network_payload(resp)
+        except (ValueError, RuntimeError) as exc:
+            log.warning("unifi.put.failed", path=path, status=resp.status_code, error=str(exc))
             return False
         return True
 
@@ -297,12 +345,32 @@ class UnifiClient:
         if resp.status_code == 401:
             await self._login()
             resp = await self._client.post(path, headers=self._headers(), json=json)
-        if resp.status_code >= 400:
-            log.warning(
-                "unifi.post.failed",
-                path=path,
-                status=resp.status_code,
-                body=resp.text[:200],
-            )
+        try:
+            self._network_payload(resp)
+        except (ValueError, RuntimeError) as exc:
+            log.warning("unifi.post.failed", path=path, status=resp.status_code, error=str(exc))
             return False
         return True
+
+
+    @staticmethod
+    def _network_payload(response: httpx.Response) -> dict[str, Any]:
+        if not response.is_success:
+            raise RuntimeError("UniFi HTTP request failed")
+        payload = response.json()
+        meta = payload.get("meta") if isinstance(payload, dict) else None
+        if not isinstance(payload, dict) or not isinstance(meta, dict) or meta.get("rc") != "ok":
+            raise RuntimeError("UniFi did not acknowledge the request")
+        return payload
+
+
+def observed_block_states(users: list[dict[str, Any]]) -> dict[str, bool]:
+    """Parse UniFi's client rows, where the blocked flag may be omitted when clear."""
+    states: dict[str, bool] = {}
+    for user in users:
+        mac = normalize_mac(user.get("mac") or "")
+        blocked = user.get("blocked", False)
+        if mac and isinstance(blocked, bool):
+            # A positive block wins if a controller returns duplicate identities.
+            states[mac] = blocked or states.get(mac, False)
+    return states

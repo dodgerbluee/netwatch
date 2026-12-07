@@ -10,6 +10,7 @@ interface Device {
   owner: string;
   kind: string;
   status: string;
+  controller_blocked: boolean;
   is_online: boolean;
   connection_type: string;
   last_ssid: string;
@@ -18,6 +19,7 @@ interface Device {
   first_seen_at: string;
   last_seen_at: string | null;
   allowed_ssids: string[];
+  denied_ssids: string[];
   notes: string;
 }
 
@@ -127,7 +129,7 @@ class App {
       { label: 'Total devices', count: devices.length, field: '', value: '', icon: 'devices', tone: 'accent' },
       { label: 'Online now', count: devices.filter(d => d.is_online).length, field: 'online', value: 'online', icon: 'activity', tone: 'good' },
       { label: 'Needs review', count: devices.filter(d => d.status === 'unapproved').length, field: 'status', value: 'unapproved', icon: 'clock', tone: 'warning' },
-      { label: 'Blocked', count: devices.filter(d => d.status === 'blocked').length, field: 'status', value: 'blocked', icon: 'shield', tone: 'danger' },
+      { label: 'Blocked', count: devices.filter(d => d.controller_blocked).length, field: 'status', value: 'blocked', icon: 'shield', tone: 'danger' },
     ];
   });
   readonly filteredDevices = computed(() => {
@@ -138,7 +140,7 @@ class App {
     const owner = this.param('owner');
     return this.devices().filter(d =>
       (!query || [d.name, d.hostname, d.mac, d.last_ip, d.last_ssid, d.owner].some(v => v.toLowerCase().includes(query))) &&
-      (!status || status === d.status) &&
+      (!status || (status === 'blocked' ? d.controller_blocked : status === d.status)) &&
       (!presence || (presence === 'online') === d.is_online) &&
       (!connection || connection === d.connection_type) &&
       (!owner || (owner === '__none__' ? !d.owner : owner === d.owner))
@@ -296,10 +298,6 @@ class App {
   submitDevice(event: SubmitEvent, action: string): void {
     event.preventDefault();
     const data = new FormData(event.target as HTMLFormElement);
-    if (action === 'approve') {
-      data.set('allowed_ssids', data.getAll('ssid').join(','));
-      data.delete('ssid');
-    }
     void this.mutateDevice(action, data);
   }
 
@@ -310,10 +308,10 @@ class App {
     if (ssid) data.set('ssid', ssid);
     const run = () => void this.mutateDevice(action, data);
     const confirmations: Record<string, [string, string, string]> = {
-      block: ['Block device?', 'Netwatch will mark this device as blocked and request a block in UniFi.', 'Block device'],
-      unblock: ['Unblock device?', 'If UniFi unblocks this device, Netwatch will mark it as approved.', 'Unblock device'],
+      block: ['Block device?', 'UniFi will block this device on all networks. Its approval will be kept.', 'Block device'],
+      unblock: ['Unblock device?', 'Netwatch will restore access to its permitted networks and verify that UniFi cleared the global block.', 'Unblock device'],
       unapprove: ['Revoke approval?', 'This clears the owner, device type, and allowed networks. Netwatch will also request a block in UniFi.', 'Revoke approval'],
-      'block-ssid': ['Remove network access?', `This removes access to ${ssid}. Removing the last allowed network blocks the device entirely.`, 'Remove access'],
+      'block-ssid': ['Remove network access?', `This denies access to ${ssid}. Other networks keep their current access rules.`, 'Remove access'],
       'allow-all-ssids': ['Allow all networks?', 'This approves the device, allows it on every listed network, and requests an unblock in UniFi.', 'Allow all networks'],
       'allow-ssid': ['Allow network access?', `This approves the device, adds ${ssid} to its allowed networks, and requests an unblock in UniFi.`, 'Allow access'],
     };
@@ -339,7 +337,9 @@ class App {
       const response = await this.request<Mutation>('/devices/' + encodeURIComponent(device.mac) + '/' + action, { method: 'POST', body: data });
       this.notice.set(response.controller_ok === false
         ? 'UniFi did not confirm this change. Check the device status below before retrying.'
-        : 'Device updated.');
+        : response.controller_ok === true ? 'Device updated. UniFi verified the change.'
+          : action === 'owner' || action === 'rename' ? 'Device updated.'
+            : 'Device updated in Netwatch. No UniFi controller is configured.');
       await this.load();
     } catch (error) {
       this.mutationError.set(error instanceof Error ? error.message : 'Unable to update device.');
@@ -373,7 +373,7 @@ class App {
   approvalNetworks(device: Device): { ssid: string; label: string }[] {
     const options = new Map((this.inventory()?.policies ?? []).map(policy =>
       [policy.ssid, policy.internal_name || policy.ssid]));
-    for (const ssid of [...(device.allowed_ssids ?? []), device.last_ssid]) {
+    for (const ssid of [...(device.allowed_ssids ?? []), ...(device.denied_ssids ?? []), device.last_ssid]) {
       if (ssid && !options.has(ssid)) options.set(ssid, ssid);
     }
     return [...options].map(([ssid, label]) => ({ ssid, label }));
