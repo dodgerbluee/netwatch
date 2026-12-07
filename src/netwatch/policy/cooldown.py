@@ -43,7 +43,7 @@ def clear(mac: str) -> None:
     just-flagged or just-unapproved device alerts immediately."""
 
     suffix = f":{mac}"
-    for key in [k for k in _last_fired if k.endswith(suffix)]:
+    for key in [k for k in _last_fired if k.endswith(suffix) or k.startswith(f"reblock{suffix}/")]:
         del _last_fired[key]
 
 

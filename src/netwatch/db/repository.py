@@ -50,7 +50,10 @@ async def list_devices(
 ) -> list[Device]:
     stmt = select(Device).order_by(Device.is_online.desc(), Device.last_seen_at.desc().nullslast())
     if status is not None:
-        stmt = stmt.where(Device.status == status)
+        if status == DeviceStatus.BLOCKED:
+            stmt = stmt.where(Device.controller_blocked.is_(True))
+        else:
+            stmt = stmt.where(Device.status == status)
     if connection_type is not None:
         stmt = stmt.where(Device.connection_type == connection_type)
     if owner is not None:

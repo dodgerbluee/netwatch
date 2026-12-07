@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy import update
+from sqlalchemy import select
 
 from netwatch.config import Settings
 from netwatch.db.models import ConnectionType, Device, DeviceStatus
@@ -18,7 +18,8 @@ from netwatch.db.repository import sync_unifi_alias
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
 from netwatch.mac import normalize_mac
-from netwatch.unifi.client import UnifiClient
+from netwatch.unifi.client import UnifiClient, observed_block_states
+from netwatch.policy.access import access_lock
 
 log = get_logger(__name__)
 
@@ -41,16 +42,18 @@ async def sync_unifi_aliases(settings: Settings) -> SyncResult:
 async def full_sync(settings: Settings) -> SyncResult:
     """Run a full sync pass: names, online/offline, and blocked status."""
 
+    async with access_lock:
+        return await _full_sync(settings)
+
+
+async def _full_sync(settings: Settings) -> SyncResult:
     async with UnifiClient(settings.unifi) as unifi:
         known_clients = await unifi.list_known_clients()
         active_clients = await unifi.list_active_clients()
 
     active_macs = {normalize_mac(c.get("mac") or "") for c in active_clients if c.get("mac")}
-    blocked_macs = {
-        normalize_mac(u.get("mac") or "")
-        for u in known_clients
-        if u.get("blocked")
-    }
+    block_states = observed_block_states(known_clients)
+    blocked_macs = {mac for mac, blocked in block_states.items() if blocked}
     log.debug("unifi.sync.blocked_from_unifi", count=len(blocked_macs), macs=list(blocked_macs)[:10])
 
     result = SyncResult(fetched=len(known_clients))
@@ -74,8 +77,6 @@ async def full_sync(settings: Settings) -> SyncResult:
                 result.missing += 1
 
         # 2. Sync online/offline status
-        from sqlalchemy import select
-
         all_devices = (await session.execute(select(Device))).scalars().all()
         for device in all_devices:
             is_active = device.mac in active_macs
@@ -92,14 +93,12 @@ async def full_sync(settings: Settings) -> SyncResult:
                 else:
                     result.offline_marked += 1
 
-        # 3. Sync blocked status (bidirectional)
-        # Pull: UniFi blocked -> netwatch blocked.
-        # UniFi is the authority — if a device is blocked there, the app
-        # reflects it. (Approve unblocks at UniFi, so no false conflicts.)
+        # Observe the controller without replaying stale local blocks.
         existing_macs = {d.mac for d in all_devices}
         for device in all_devices:
-            if device.mac in blocked_macs and device.status != DeviceStatus.BLOCKED:
-                device.status = DeviceStatus.BLOCKED
+            blocked = block_states.get(device.mac)
+            if blocked is not None and device.controller_blocked != blocked:
+                device.controller_blocked = blocked
                 result.blocked_synced += 1
 
         # Create device rows for blocked clients not yet in DB
@@ -111,30 +110,12 @@ async def full_sync(settings: Settings) -> SyncResult:
                 name=(u.get("name") or "").strip() or mac,
                 hostname=(u.get("hostname") or "").strip(),
                 oui=(u.get("oui") or "").strip(),
-                status=DeviceStatus.BLOCKED,
+                status=DeviceStatus.UNAPPROVED,
+                controller_blocked=True,
                 is_online=False,
             )
             session.add(device)
             result.blocked_synced += 1
-
-    # Push: netwatch blocked -> UniFi blocked (only when enforcement is on)
-    if settings.enforcement_enabled:
-        async with session_scope() as session:
-            from sqlalchemy import select
-            res = await session.execute(
-                select(Device.mac).where(Device.status == DeviceStatus.BLOCKED)
-            )
-            netwatch_blocked = {row[0] for row in res.all()}
-
-        to_block_in_unifi = netwatch_blocked - blocked_macs
-        if to_block_in_unifi:
-            async with UnifiClient(settings.unifi) as unifi:
-                for mac in to_block_in_unifi:
-                    try:
-                        await unifi.block_client(mac)
-                        result.blocked_synced += 1
-                    except Exception as exc:  # noqa: BLE001
-                        log.warning("unifi.sync.block_push_failed", mac=mac, error=repr(exc))
 
     log.info(
         "unifi.full_sync.done",
