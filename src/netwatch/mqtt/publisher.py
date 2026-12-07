@@ -282,9 +282,11 @@ async def _publish_counts(client: aiomqtt.Client, base: str) -> None:
     async with session_scope() as session:
         counts: dict[DeviceStatus, int] = {}
         for status in DeviceStatus:
-            res = await session.execute(
-                select(func.count(Device.mac)).where(Device.controller_blocked.is_(True) if status == DeviceStatus.BLOCKED else Device.status == status)
+            condition = (
+                Device.controller_blocked.is_(True)
+                if status == DeviceStatus.BLOCKED else Device.status == status
             )
+            res = await session.execute(select(func.count(Device.mac)).where(condition))
             counts[status] = int(res.scalar_one())
     for status, n in counts.items():
         await client.publish(
@@ -324,7 +326,9 @@ async def _command_loop(
                 await change_access(settings, mac, verb, source="mqtt")
             elif verb == "approve":
                 ssids = payload.get("allowed_ssids", [])
-                if not isinstance(ssids, list) or not all(isinstance(value, str) for value in ssids):
+                if not isinstance(ssids, list) or not all(
+                    isinstance(value, str) for value in ssids
+                ):
                     raise ValueError("allowed_ssids must be a list of strings")
                 await change_access(
                     settings, mac, "approve", source="mqtt", ssids=ssids,

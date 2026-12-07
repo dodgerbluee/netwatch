@@ -145,7 +145,11 @@ test('controller rejection stays visible and retry clears both blocklists', asyn
   const state = await response.json();
   expect(state.users['02:00:00:00:00:03'].blocked).toBeUndefined();
   expect(state.wlans['Workshop / IoT'].mac_filter_list).toEqual(['02:00:00:00:00:04']);
-  expect(state.wlans['Private IoT'].mac_filter_policy).toBe('allow');
+  expect(state.wlans['Private IoT']).toMatchObject({
+    mac_filter_policy: 'allow',
+    mac_filter_list: ['02:00:00:00:00:04'],
+    mac_filter_enabled: true,
+  });
   await page.getByRole('button', { name: 'Access', exact: true }).click();
   await expect(page.getByText('Explicitly allowed', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('05-preserved-network-access-desktop.png'), fullPage: true });
