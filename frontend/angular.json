@@ -15,7 +15,8 @@
             "styles": ["src/styles.css"],
             "outputPath": "../src/netwatch/web/static/frontend",
             "deployUrl": "/static/frontend/browser/",
-            "outputHashing": "all"
+            "outputHashing": "all",
+            "optimization": {"styles": {"minify": true, "inlineCritical": false}}
           }
         }
       }

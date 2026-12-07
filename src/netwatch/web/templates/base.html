@@ -8,28 +8,14 @@
   <script src="/static/tailwind.js"></script>
   <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
   <script src="/static/appearance.js"></script>
+  <link rel="stylesheet" href="/static/shell.css">
   <link rel="stylesheet" href="/static/bridge.css">
+  <script type="module" src="/static/shell.js"></script>
 </head>
 <body class="min-h-screen">
-  <header class="bridge-nav">
-    <div class="bridge-nav-inner">
-      <a href="/" class="bridge-brand"><span class="bridge-mark" aria-hidden="true"><i></i><i></i><i></i></span> Netwatch</a>
-      <nav class="bridge-links" aria-label="Main navigation">
-        {% for url, label in [('/', 'Devices'), ('/networks', 'Networks'), ('/policies', 'Policies'), ('/history', 'Activity'), ('/settings', 'Settings')] %}
-          <a href="{{ url }}"{% if request.url.path == url %} aria-current="page"{% endif %}>{{ label }}</a>
-        {% endfor %}
-      </nav>
-      <div class="bridge-account">
-        <label class="bridge-theme">Appearance
-        <select data-theme-picker><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
-      </label>
-        {% if request.state.user is defined %}
-          <form action="/logout" method="post"><button>Sign out</button></form>
-        {% endif %}
-      </div>
-    </div>
-  </header>
-
+  {% set account = request.state.user if request.state.user is defined else none %}
+  <nw-shell{% if account %} user="{{ account.display_name or account.username }}"{% endif %}{% if settings %} enforcement="{{ 'true' if settings.enforcement_enabled else 'false' }}"{% endif %}>
+    <div class="bridge-content">
   <!-- Import modal -->
   <dialog id="import-modal" aria-labelledby="restore-title" class="bg-transparent p-3 max-w-lg w-full backdrop:bg-black/60">
     <div class="bg-slate-900 border border-slate-700 rounded-lg max-w-md w-full p-6 space-y-4">
@@ -71,7 +57,7 @@
     </div>
   </dialog>
 
-  <main class="max-w-[90%] mx-auto px-4 py-6">
+  <main id="main" tabindex="-1">
     {% block content %}{% endblock %}
   </main>
 
@@ -81,13 +67,7 @@
     <button type="button" onclick="document.getElementById('import-modal').showModal()">Import database</button>
   </section>
 
-  <footer class="max-w-[90%] mx-auto px-4 py-6 text-xs text-slate-500">
-    enforcement:
-    {% if settings and settings.enforcement_enabled %}
-      <span class="text-emerald-400">ON</span>
-    {% else %}
-      <span class="text-amber-400">OFF — auto-block disabled</span>
-    {% endif %}
-  </footer>
+    </div>
+  </nw-shell>
 </body>
 </html>

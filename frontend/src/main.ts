@@ -1,4 +1,4 @@
-import { Component, computed, signal } from '@angular/core';
+import { Component, CUSTOM_ELEMENTS_SCHEMA, computed, signal } from '@angular/core';
 import { DatePipe, TitleCasePipe } from '@angular/common';
 import { bootstrapApplication } from '@angular/platform-browser';
 
@@ -87,6 +87,7 @@ interface Confirmation {
 @Component({
   selector: 'nw-app',
   imports: [DatePipe, TitleCasePipe],
+  schemas: [CUSTOM_ELEMENTS_SCHEMA],
   templateUrl: './app.html',
 })
 class App {
@@ -97,13 +98,6 @@ class App {
     '/': 'Devices', '/networks': 'Networks', '/policies': 'Policies',
     '/history': 'Activity', '/mqtt': 'Activity', '/device': 'Device',
   };
-  readonly links = [
-    { url: '/', icon: 'devices', label: 'Devices' },
-    { url: '/networks', icon: 'wifi', label: 'Networks' },
-    { url: '/policies', icon: 'shield', label: 'Policies' },
-    { url: '/history', icon: 'activity', label: 'Activity' },
-    { url: '/settings', icon: 'settings', label: 'Settings' },
-  ];
   readonly filters = signal(new URLSearchParams(location.search));
   readonly inventory = signal<Inventory | null>(null);
   readonly detail = signal<Detail | null>(null);
@@ -115,7 +109,6 @@ class App {
   readonly authLink = signal('');
   readonly notice = signal('');
   readonly mutationError = signal('');
-  readonly theme = signal(document.documentElement.dataset['theme'] || 'system');
   readonly confirm = signal<Confirmation | null>(null);
   readonly kinds = ['unknown', 'personal', 'iot', 'camera', 'infrastructure'];
   readonly statusLabels: Record<string, string> = {
@@ -204,18 +197,6 @@ class App {
     history.pushState(null, '', location.pathname);
     this.filters.set(new URLSearchParams());
     this.pageLimit.set(50);
-  }
-
-  active(url: string): boolean {
-    return this.page === url || (url === '/' && this.page === '/device') ||
-      (url === '/history' && this.page === '/mqtt');
-  }
-
-  setTheme(value: string): void {
-    this.theme.set(value);
-    document.documentElement.dataset['theme'] = value;
-    try { localStorage.setItem('netwatch-theme', value); }
-    catch { /* Theme still applies for this view. */ }
   }
 
   deviceName(device: Device): string {
