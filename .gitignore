@@ -58,3 +58,9 @@ package-lock.json
 
 # --- generated assets ---
 src/netwatch/web/static/app.css
+
+!frontend/package-lock.json
+frontend/.angular/
+src/netwatch/web/static/frontend/
+frontend/test-results/
+frontend/playwright-report/
