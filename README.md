@@ -35,7 +35,7 @@ notification or the web UI.
        │       │            MQTT publisher  ────► Home Assistant
        │       │                  │                  │       (discovery)
        │       ▼                  ▼                  │
-       │   web UI (htmx)    HA action callbacks      │
+       │   web UI (Angular)    HA action callbacks      │
        └─────────────────────────────────────────────┘
 ```
 
@@ -60,8 +60,9 @@ to catch any events missed during WebSocket reconnects.
   controller and restrict approved devices to their allowed SSIDs
 - **Home Assistant integration** — MQTT auto-discovery publishes sensors,
   alerts, and per-device unblock buttons with no YAML required on the HA side
-- **Web UI** — htmx-based dashboard with device list, policy editor,
-  sighting history, and full settings management (UniFi, MQTT, auth)
+- **Web UI** — Angular device inventory, networks, policies, and activity,
+  with responsive layouts and system, light, and dark appearances. Settings,
+  sign-in, and first-run setup use the same appearance preference.
 - **Authentication** — local username/password or SSO via OIDC (Authentik,
   generic OIDC providers) with PKCE
 - **DB backup/restore** — export a consistent SQLite snapshot or import one
@@ -186,7 +187,8 @@ under Settings and stored in the database.
 | `src/netwatch/policy/` | Decision logic (`rules.py`) and side-effect orchestration (`engine.py`) |
 | `src/netwatch/unifi/` | UniFi WebSocket listener, REST client, alias sync |
 | `src/netwatch/mqtt/` | MQTT publisher, HA auto-discovery payloads, command bus |
-| `src/netwatch/web/` | FastAPI routes, Jinja2 templates, static assets |
+| `src/netwatch/web/` | FastAPI routes, authentication and settings templates, static assets |
+| `frontend/` | Angular application and browser verification |
 | `src/netwatch/auth/` | Local auth, OIDC/SSO, session management |
 | `src/netwatch/db/` | SQLAlchemy models, repository, config store, backup |
 | `Dockerfile` | Multi-stage build (~150 MB image) |
@@ -202,6 +204,23 @@ python3.12 -m venv .venv && . .venv/bin/activate
 pip install -e ".[dev]"
 pytest
 ruff check . && ruff format --check . && mypy src
+```
+
+Build the frontend with Node.js 24. FastAPI serves the generated assets on
+its normal routes after the build. Docker builds the assets automatically.
+
+```bash
+npm ci --prefix frontend
+npm run build --prefix frontend
+```
+
+For browser verification, run these commands from the repository root with
+the Python environment activated. The suite starts an isolated FastAPI server
+on port 18099 and uses a temporary database containing synthetic devices.
+
+```bash
+(cd frontend && npx playwright install chromium)
+npm run test:e2e --prefix frontend
 ```
 
 ## Status

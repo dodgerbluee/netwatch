@@ -1,0 +1,385 @@
+<a class="skip" href="#main">Skip to content</a>
+<div class="layout">
+  <aside class="sidebar">
+    <a class="brand" href="/">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      Netwatch
+    </a>
+    <nav class="nav desktop-nav" aria-label="Main navigation">
+      @for (link of links; track link.url) {
+        <a [href]="link.url" [class.active]="active(link.url)" [attr.aria-current]="active(link.url) ? 'page' : null">
+          <span class="icon" [class]="'icon ' + link.icon" aria-hidden="true"></span>{{ link.label }}
+        </a>
+      }
+    </nav>
+    <div class="sidebar-foot">
+      @if (inventory(); as data) {
+        <div class="enforcement" [class.enabled]="data.enforcement">
+          <span class="dot"></span><div><strong>Enforcement {{ data.enforcement ? 'on' : 'off' }}</strong>
+          <small>{{ data.enforcement ? 'Policy rules can auto-block' : 'Automatic blocking is disabled' }}</small></div>
+        </div>
+      }
+    </div>
+    <details class="mobile-nav">
+      <summary><span class="icon menu" aria-hidden="true"></span><span class="sr-only">Menu</span></summary>
+      <nav class="nav" aria-label="Mobile navigation">
+        @for (link of links; track link.url) {
+          <a [href]="link.url" [class.active]="active(link.url)" [attr.aria-current]="active(link.url) ? 'page' : null">
+            <span class="icon" [class]="'icon ' + link.icon" aria-hidden="true"></span>{{ link.label }}
+          </a>
+        }
+      </nav>
+    </details>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <span class="location">{{ headings[page] }}</span>
+      <div class="tools">
+        <label class="theme-control">
+          <span class="icon sun" aria-hidden="true"></span><span class="sr-only">Appearance</span>
+          <select [value]="theme()" (change)="setTheme($any($event.target).value)">
+            <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+          </select>
+        </label>
+        @if (inventory(); as data) {
+          <a class="profile" href="/settings" [attr.aria-label]="'Account settings for ' + data.user">
+            <span class="avatar" aria-hidden="true">{{ data.user.slice(0, 1).toUpperCase() }}</span>
+            <span class="profile-name">{{ data.user }}</span>
+          </a>
+        }
+      </div>
+    </header>
+
+    <main id="main" tabindex="-1">
+      @if (inventory(); as data) {
+        <div class="mobile-enforcement" [class.enabled]="data.enforcement">
+          <span class="dot"></span>Enforcement {{ data.enforcement ? 'on' : 'off' }}
+        </div>
+      }
+      @if (error()) {
+        <section class="empty panel" role="alert">
+          <h1>{{ authLink() ? 'Sign-in required' : 'Couldn’t load this page' }}</h1>
+          <p>{{ error() }}</p>
+          @if (authLink()) { <a class="primary button" [href]="authLink()">{{ authLink() === '/setup' ? 'Set up Netwatch' : 'Sign in' }}</a> }
+          @else { <button class="primary" type="button" (click)="load()">Try again</button> }
+        </section>
+      } @else if (loading() && !inventory()) {
+        <section class="empty panel" role="status"><span class="spinner"></span><p>Loading Netwatch…</p></section>
+      } @else {
+        @switch (page) {
+          @case ('/') {
+            <div class="page-heading">
+              <div><h1>Devices</h1><p>Monitor connections and review device access across your networks.</p></div>
+              <button class="button" type="button" (click)="load()" [disabled]="loading()">
+                <span class="icon refresh" aria-hidden="true"></span>{{ loading() ? 'Refreshing…' : 'Refresh' }}
+              </button>
+            </div>
+            <div class="stats" aria-label="Device overview">
+              @for (stat of stats(); track stat.label) {
+                <button class="stat" type="button"
+                  [attr.aria-pressed]="stat.field ? param(stat.field) === stat.value : !param('status') && !param('online') && !param('q') && !param('conn') && !param('owner')"
+                  (click)="stat.field ? setParam(stat.field, param(stat.field) === stat.value ? '' : stat.value) : clearFilters()">
+                  <span class="stat-icon" [class]="'stat-icon ' + stat.tone"><span [class]="'icon ' + stat.icon" aria-hidden="true"></span></span>
+                  <span class="stat-label">{{ stat.label }}</span><strong>{{ stat.count }}</strong>
+                </button>
+              }
+            </div>
+
+            <section class="panel" aria-labelledby="device-list">
+              <div class="panel-top"><div><h2 id="device-list">Device inventory</h2>
+                <p class="result-count" aria-live="polite">{{ filteredDevices().length }} of {{ devices().length }} devices</p></div>
+                @if (param('q') || param('status') || param('conn') || param('owner') || param('online')) {
+                  <button type="button" class="quiet" (click)="clearFilters()">Clear filters</button>
+                }
+              </div>
+              <div class="filters inventory-filters">
+                <label class="search-field">Search devices
+                  <span class="search-input"><span class="icon search" aria-hidden="true"></span>
+                  <input type="search" placeholder="Name, MAC, IP or network" [value]="param('q')" (input)="setParam('q', $any($event.target).value, true)"></span>
+                </label>
+                <button class="filter-toggle" type="button" [attr.aria-expanded]="filtersExpanded()"
+                  aria-controls="device-filters" (click)="filtersExpanded.update(value => !value)">
+                  <span class="icon settings" aria-hidden="true"></span> Filters
+                  @if (activeFilterCount()) { <span class="badge">{{ activeFilterCount() }}</span> }
+                </button>
+                <div id="device-filters" class="filter-options" [class.expanded]="filtersExpanded()">
+                <label>Status<select [value]="param('status')" (change)="setParam('status', $any($event.target).value)">
+                  <option value="">All statuses</option>
+                  @for (status of ['unapproved', 'known', 'flagged', 'blocked']; track status) {
+                    <option [value]="status">{{ statusLabels[status] }}</option>
+                  }
+                </select></label>
+                <label>Presence<select [value]="param('online')" (change)="setParam('online', $any($event.target).value)">
+                  <option value="">Any presence</option><option value="online">Online</option><option value="offline">Offline</option>
+                </select></label>
+                <label>Connection<select [value]="param('conn')" (change)="setParam('conn', $any($event.target).value)">
+                  <option value="">Any connection</option><option value="wireless">Wi-Fi</option><option value="wired">Wired</option><option value="unknown">Unknown</option>
+                </select></label>
+                <label>Owner<select [value]="param('owner')" (change)="setParam('owner', $any($event.target).value)">
+                  <option value="">All owners</option><option value="__none__">No owner</option>
+                  @for (owner of inventory()?.owners ?? []; track owner) { <option [value]="owner" [selected]="param('owner') === owner">{{ owner }}</option> }
+                </select></label>
+                </div>
+              </div>
+              @if (filteredDevices().length) {
+                <table class="device-table" role="table">
+                  <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Device</th><th role="columnheader" scope="col">Access</th><th role="columnheader" scope="col">Network</th><th role="columnheader" scope="col">Last seen</th></tr></thead>
+                  <tbody role="rowgroup">
+                    @for (device of visibleDevices(); track device.mac) {
+                      <tr role="row">
+                        <td role="cell"><a class="device-link" [href]="deviceUrl(device.mac)">
+                          <span class="device-icon"><span [class]="device.connection_type === 'wired' ? 'icon devices' : 'icon wifi'" aria-hidden="true"></span></span>
+                          <span class="device-identity"><strong>{{ deviceName(device) }}</strong><small class="mono">{{ device.mac }}</small></span>
+                        </a></td>
+                        <td role="cell"><span [class]="'badge ' + device.status">{{ statusLabels[device.status] }}</span></td>
+                        <td role="cell"><span class="presence"><span class="dot" [class.online]="device.is_online"></span>{{ networkName(device) }}</span>
+                          <small class="secondary">{{ device.is_online ? 'Online' : 'Offline' }}{{ device.owner ? ' · ' + device.owner : '' }}</small></td>
+                        <td role="cell"><span class="when">{{ (device.last_seen_at | date:'MMM d, y') || 'No sighting' }}</span>
+                          @if (device.last_seen_at) { <small class="secondary">{{ device.last_seen_at | date:'shortTime' }}</small> }
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+                @if (visibleDevices().length < filteredDevices().length) {
+                  <div class="panel-bottom"><button type="button" (click)="pageLimit.set(pageLimit() + 50)">Show more devices</button></div>
+                }
+              } @else {
+                <div class="empty">
+                  <span class="empty-icon icon devices" aria-hidden="true"></span>
+                  <h3>{{ devices().length ? 'No devices match' : 'No devices yet' }}</h3>
+                  <p>{{ devices().length ? 'Try a different search or clear your filters.' : 'Devices appear here after Netwatch receives network sightings.' }}</p>
+                  @if (devices().length) { <button type="button" (click)="clearFilters()">Clear filters</button> }
+                  @else { <a class="button" href="/settings">Open settings</a> }
+                </div>
+              }
+            </section>
+          }
+
+          @case ('/device') {
+            @if (detail(); as data) {
+              @let device = data.device;
+              <a class="back" [href]="backUrl()">← Back to {{ backUrl().startsWith('/networks') ? 'networks' : backUrl().startsWith('/history') || backUrl().startsWith('/mqtt') ? 'activity' : 'devices' }}</a>
+              <div class="page-heading">
+                <div><h1>{{ deviceName(device) }}</h1><p class="mono">{{ device.mac }}</p></div>
+                <div class="inline"><span [class]="'badge ' + device.status">{{ statusLabels[device.status] }}</span>
+                <span class="presence"><span class="dot" [class.online]="device.is_online"></span>{{ device.is_online ? 'Online' : 'Offline' }}</span></div>
+              </div>
+              <div class="tabbar" aria-label="Device sections">
+                @for (tab of ['overview', 'access', 'activity']; track tab) {
+                  <button type="button" [attr.aria-pressed]="(param('tab') || 'overview') === tab" (click)="setParam('tab', tab === 'overview' ? '' : tab)">{{ tab | titlecase }}</button>
+                }
+              </div>
+              @if (notice()) { <div class="feedback panel" role="status">{{ notice() }}</div> }
+              @if (mutationError()) {
+                <div class="feedback panel" role="alert">{{ mutationError() }}
+                  @if (authLink()) { <a [href]="authLink()">Sign in</a> }
+                </div>
+              }
+              @if (param('tab') === 'access') {
+                <section class="panel section">
+                  <div class="section-heading"><div><h2>Network permissions</h2><p>Networks this device can use.</p></div>
+                    @if (inventory()?.policies?.length) { <button type="button" [disabled]="busy()" (click)="deviceAction(dialog, 'allow-all-ssids')">Allow all networks</button> }
+                  </div>
+                  @for (policy of approvalNetworks(device); track policy.ssid) {
+                    <div class="item"><div><strong>{{ policy.label }}</strong>
+                      <small>{{ hasNetwork(device, policy.ssid) ? 'Explicitly allowed' : 'No explicit permission' }}</small></div>
+                      <button type="button" [disabled]="busy()"
+                        [attr.aria-label]="(hasNetwork(device, policy.ssid) ? 'Remove access to ' : 'Allow access to ') + policy.ssid"
+                        (click)="deviceAction(dialog, hasNetwork(device, policy.ssid) ? 'block-ssid' : 'allow-ssid', policy.ssid)">
+                        {{ hasNetwork(device, policy.ssid) ? 'Remove access' : 'Allow access' }}
+                      </button>
+                    </div>
+                  } @empty { <p class="muted">No network policies are configured.</p> }
+                </section>
+              } @else if (param('tab') === 'activity') {
+                <div class="split">
+                  <section class="panel section"><h2>Recent sightings</h2>
+                    @for (sighting of data.sightings; track sighting.id) {
+                      <div class="item"><div><strong>{{ sighting.event | titlecase }}</strong><small>{{ sighting.ssid || 'Unknown network' }}{{ sighting.ip ? ' · ' + sighting.ip : '' }}{{ sighting.rssi !== null ? ' · ' + sighting.rssi + ' dBm' : '' }}</small></div>
+                        <time [attr.datetime]="sighting.observed_at">{{ sighting.observed_at | date:'short' }}</time></div>
+                    } @empty { <p class="muted">No sightings recorded.</p> }
+                    <a class="back" [href]="'/history?mac=' + device.mac">View all recent sightings →</a>
+                  </section>
+                  <section class="panel section"><h2>Policy events</h2>
+                    @for (action of data.actions; track action.id) {
+                      <div class="item"><div><strong>{{ action.kind.replace('_', ' ') | titlecase }}</strong><small>{{ action.result | titlecase }} · {{ action.reason || 'No reason recorded' }}</small></div>
+                        <time [attr.datetime]="action.created_at">{{ action.created_at | date:'short' }}</time></div>
+                    } @empty { <p class="muted">No policy events recorded.</p> }
+                  </section>
+                </div>
+              } @else {
+                <div class="split">
+                  <section class="panel section">
+                    <h2>Connection details</h2>
+                    <dl class="facts">
+                      <div><dt>Network</dt><dd>{{ networkName(device) }}</dd></div>
+                      <div><dt>IP address</dt><dd class="mono">{{ device.last_ip || 'Unknown' }}</dd></div>
+                      <div><dt>Hostname</dt><dd>{{ device.hostname || 'Unknown' }}</dd></div>
+                      <div><dt>Manufacturer</dt><dd>{{ device.oui || 'Unknown' }}</dd></div>
+                      <div><dt>Access point</dt><dd class="mono">{{ device.last_ap_mac || 'Unknown' }}</dd></div>
+                      <div><dt>Device type</dt><dd>{{ device.kind | titlecase }}</dd></div>
+                      <div><dt>First seen</dt><dd>{{ device.first_seen_at | date:'medium' }}</dd></div>
+                      <div><dt>Last seen</dt><dd>{{ (device.last_seen_at | date:'medium') || 'Unknown' }}</dd></div>
+                    </dl>
+                    @if (device.notes) { <p>{{ device.notes }}</p> }
+                  </section>
+                  <section class="panel section">
+                    <h2>Device management</h2>
+                    @if (device.status !== 'known') {
+                      <form class="stack" (submit)="submitDevice($event, 'approve')">
+                        <label>Device name<input name="name" [value]="device.name" placeholder="Optional name"></label>
+                        <label>Owner<input name="owner" [value]="device.owner" list="owners" placeholder="Optional owner"></label>
+                        <label>Device type<select name="kind" [value]="device.kind === 'unknown' ? 'personal' : device.kind">
+                          @for (kind of kinds; track kind) { <option [value]="kind" [selected]="(device.kind === 'unknown' ? 'personal' : device.kind) === kind">{{ kind | titlecase }}</option> }
+                        </select></label>
+                        @if (approvalNetworks(device).length) {
+                          <fieldset><legend>Allowed networks</legend>
+                            @for (network of approvalNetworks(device); track network.ssid) {
+                              <label class="check"><input type="checkbox" name="ssid" [value]="network.ssid" [disabled]="hasNetwork(device, network.ssid)" [checked]="hasNetwork(device, network.ssid) || device.last_ssid === network.ssid">{{ network.label }}{{ hasNetwork(device, network.ssid) ? ' (already allowed)' : '' }}</label>
+                            }
+                          </fieldset>
+                        }
+                        <button class="primary" [disabled]="busy()">Approve device</button>
+                      </form>
+                    }
+                      <form class="field-action" (submit)="submitDevice($event, 'rename')">
+                        <label>Device name<input name="name" [value]="device.name" required></label><button [disabled]="busy()">Save name</button>
+                      </form>
+                      <form class="field-action" (submit)="submitDevice($event, 'owner')">
+                        <label>Owner<input name="owner" [value]="device.owner" list="owners"></label><button [disabled]="busy()">Save owner</button>
+                      </form>
+                    <datalist id="owners">@for (owner of inventory()?.owners ?? []; track owner) { <option [value]="owner"></option> }</datalist>
+                    <div class="management-actions">
+                      @if (device.status === 'known') { <button type="button" [disabled]="busy()" (click)="deviceAction(dialog, 'unapprove')">Revoke approval</button> }
+                      @if (device.status === 'blocked') { <button type="button" [disabled]="busy()" (click)="deviceAction(dialog, 'unblock')">Unblock device</button> }
+                      @else { <button type="button" class="destructive" [disabled]="busy()" (click)="deviceAction(dialog, 'block')">Block device</button> }
+                    </div>
+                  </section>
+                </div>
+              }
+            } @else { <section class="empty panel" role="status"><p>Loading device…</p></section> }
+          }
+
+          @case ('/networks') {
+            <div class="page-heading"><div><h1>Networks</h1><p>See what’s connected and which approved devices can return.</p></div>
+              <a class="button" href="/policies">Manage policies</a></div>
+            <div class="network-grid">
+              @for (network of networks(); track network.policy.id) {
+                <section class="panel section">
+                  <div class="section-heading"><div><h2>{{ network.policy.internal_name || network.policy.ssid }}</h2>
+                    @if (network.policy.internal_name) { <p>{{ network.policy.ssid }}</p> }</div>
+                    <span class="badge known">{{ network.online.length }} online</span>
+                  </div>
+                  @for (device of network.online; track device.mac) {
+                    <a class="item item-link" [href]="deviceUrl(device.mac)"><strong>{{ deviceName(device) }}</strong><span class="mono">{{ device.last_ip || device.mac }}</span></a>
+                  } @empty { <p class="muted">No devices online on this network.</p> }
+                  @if (network.offline.length) {
+                    <details class="disclosure"><summary>{{ network.offline.length }} approved offline</summary>
+                      @for (device of network.offline; track device.mac) {
+                        <a class="item item-link" [href]="deviceUrl(device.mac)"><strong>{{ deviceName(device) }}</strong><span class="mono">{{ device.mac }}</span></a>
+                      }
+                    </details>
+                  }
+                </section>
+              }
+              <section class="panel section"><div class="section-heading"><h2>Wired</h2><span class="badge">{{ wired().length }} devices</span></div>
+                @for (device of wired(); track device.mac) {
+                  <a class="item item-link" [href]="deviceUrl(device.mac)"><strong>{{ deviceName(device) }}</strong><span>{{ device.is_online ? 'Online' : 'Offline' }}</span></a>
+                } @empty { <p class="muted">No wired devices recorded.</p> }
+              </section>
+            </div>
+          }
+
+          @case ('/policies') {
+            <div class="page-heading"><div><h1>Policies</h1><p>Manage who and what can connect to each Wi-Fi network.</p></div></div>
+            <div class="stack">
+              @for (policy of inventory()?.policies ?? []; track policy.id) {
+                <details class="panel section policy" [open]="param('ssid') === policy.ssid">
+                  <summary><strong>{{ policy.internal_name || policy.ssid }}</strong><span class="badge" [class.unapproved]="policy.auto_block_unknown">{{ policy.auto_block_unknown ? 'Blocks unknown devices' : 'Allows unknown devices' }}</span></summary>
+                  <form class="stack policy-form" (submit)="savePolicy($event, policy.ssid, feedback)">
+                    <div class="form-grid">
+                      <label>Display name<input name="internal_name" [value]="policy.internal_name"></label>
+                      <label>VLAN<input type="number" name="vlan" [value]="policy.vlan ?? ''"></label>
+                      <label>Allowed device types<input name="allow_kinds" [value]="policy.allow_kinds.join(', ')" [attr.aria-describedby]="'policy-hint-' + policy.id"></label>
+                      <label>Allowed owners<input name="allow_owners" [value]="policy.allow_owners.join(', ')" [attr.aria-describedby]="'policy-hint-' + policy.id"></label>
+                    </div>
+                    <small class="muted" [id]="'policy-hint-' + policy.id">Separate multiple entries with commas.</small>
+                    <label>Description<textarea name="description" rows="2" [value]="policy.description"></textarea></label>
+                    <label class="check"><input type="checkbox" name="auto_block_unknown" [checked]="policy.auto_block_unknown">Automatically block unknown devices</label>
+                    <label class="check"><input type="checkbox" name="block_wrong_ssid" [checked]="policy.block_wrong_ssid">Block devices on the wrong network</label>
+                    <div class="inline"><button class="primary" [disabled]="busy()">Save policy</button><span #feedback role="status"></span></div>
+                    @if (authLink()) { <a [href]="authLink()">Sign in again</a> }
+                  </form>
+                </details>
+              } @empty { <section class="empty panel"><h2>No policies yet</h2><p>Network policies will appear here when they are available.</p></section> }
+            </div>
+          }
+
+          @case ('/history') {
+            <div class="page-heading"><div><h1>Activity</h1><p>Investigate network sightings and policy decisions.</p></div></div>
+            <nav class="tabbar" aria-label="Activity views"><a href="/history" aria-current="page">Sightings</a><a href="/mqtt">MQTT events</a></nav>
+            <section class="panel">
+              <div class="panel-top"><div><h2>Recent sightings</h2><p>Up to 200 recorded connections, disconnections and roams.</p></div></div>
+              <form class="filters history-filter" (submit)="applyHistory($event)">
+                <label>Filter by MAC<input name="mac" [value]="param('mac')" placeholder="aa:bb:cc:dd:ee:ff"></label><button class="primary">Apply filter</button>
+                @if (param('mac')) { <a class="button" href="/history">Clear</a> }
+              </form>
+              @if (loading()) { <div class="empty" role="status">Loading sightings…</div> }
+              @else {
+                @for (sighting of sightings(); track sighting.id) {
+                  <div class="activity-row">
+                    <a [href]="deviceUrl(sighting.mac)"><strong>{{ names().get(sighting.mac) || sighting.mac }}</strong><small class="mono">{{ sighting.mac }}</small></a>
+                    <div><span class="badge">{{ sighting.event | titlecase }}</span><small>{{ sighting.ssid || 'Unknown network' }}{{ sighting.ip ? ' · ' + sighting.ip : '' }}{{ sighting.rssi !== null ? ' · ' + sighting.rssi + ' dBm' : '' }}</small></div>
+                    <time [attr.datetime]="sighting.observed_at">{{ sighting.observed_at | date:'medium' }}</time>
+                  </div>
+                } @empty { <div class="empty"><h3>{{ param('mac') ? 'No matching sightings' : 'No sightings recorded' }}</h3></div> }
+              }
+            </section>
+          }
+
+          @case ('/mqtt') {
+            <div class="page-heading"><div><h1>Activity</h1><p>Investigate network sightings and policy decisions.</p></div></div>
+            <nav class="tabbar" aria-label="Activity views"><a href="/history">Sightings</a><a href="/mqtt" aria-current="page">MQTT events</a></nav>
+            <section class="panel">
+              <div class="panel-top"><div><h2>MQTT events</h2><p>{{ filteredActions().length }} of {{ actions().length }} policy events in the last 48 hours</p></div>
+              @if (param('q') || param('event') || param('network')) { <button class="quiet" type="button" (click)="clearFilters()">Clear filters</button> }</div>
+              <div class="filters">
+                <label>Search events<input type="search" [value]="param('q')" placeholder="Device name or MAC" (input)="setParam('q', $any($event.target).value, true)"></label>
+                <label>Event<select [value]="param('event')" (change)="setParam('event', $any($event.target).value)">
+                  <option value="">All events</option>@for (kind of mqttKinds(); track kind) { <option [value]="kind" [selected]="param('event') === kind">{{ kind.replace('_', ' ') | titlecase }}</option> }
+                </select></label>
+                <label>Network<select [value]="param('network')" (change)="setParam('network', $any($event.target).value)">
+                  <option value="">All networks</option>@for (network of mqttNetworks(); track network) { <option [value]="network" [selected]="param('network') === network">{{ network }}</option> }
+                </select></label>
+              </div>
+              @for (action of filteredActions(); track action.id) {
+                <div class="activity-row">
+                  <div>
+                    @if (names().has(action.mac)) { <a [href]="deviceUrl(action.mac)"><strong>{{ names().get(action.mac) }}</strong></a> }
+                    @else { <strong>{{ action.name || action.mac }}</strong> }
+                    <small class="mono">{{ action.mac }}</small>
+                  </div>
+                  <div><span class="badge" [class.blocked]="action.result === 'failed'">{{ action.kind.replace('_', ' ') | titlecase }} · {{ action.result | titlecase }}</span>
+                    <small>{{ action.ssid || 'Unknown network' }}{{ action.reason ? ' · ' + action.reason : '' }}{{ action.context['source'] ? ' · via ' + action.context['source'] : '' }}</small></div>
+                  <time [attr.datetime]="action.created_at">{{ action.created_at | date:'medium' }}</time>
+                </div>
+              } @empty { <div class="empty"><h3>{{ actions().length ? 'No matching events' : 'No recent MQTT events' }}</h3></div> }
+            </section>
+          }
+        }
+      }
+    </main>
+  </div>
+</div>
+
+<dialog #dialog aria-labelledby="confirm-title" (close)="confirm.set(null)">
+  @if (confirm(); as choice) {
+    <h2 id="confirm-title">{{ choice.title }}</h2><p>{{ choice.description }}</p>
+    <form method="dialog" class="inline dialog-actions">
+      <button autofocus>Cancel</button>
+      <button class="primary" (click)="choice.run()">{{ choice.label }}</button>
+    </form>
+  }
+</dialog>

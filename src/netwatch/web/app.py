@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import AsyncIterator, Callable
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -61,6 +61,7 @@ from netwatch.db.session import get_engine, session_scope
 from netwatch.logging import get_logger
 from netwatch.mac import normalize_mac
 from netwatch.policy.engine import PolicyEngine
+from netwatch.web.frontend import mutation_response, register_frontend
 
 log = get_logger(__name__)
 
@@ -113,6 +114,8 @@ def _install_auth_middleware(app: FastAPI, settings: Settings) -> None:
             res = await s.execute(select(func.count(UserModel.id)))
             user_count = int(res.scalar_one())
         if user_count == 0:
+            if path.startswith("/api/ui/"):
+                return JSONResponse({"error": "setup required"}, status_code=401)
             from fastapi.responses import RedirectResponse
 
             return RedirectResponse("/setup", status_code=303)
@@ -128,7 +131,7 @@ def _install_auth_middleware(app: FastAPI, settings: Settings) -> None:
                 return await call_next(request)
 
         # No auth -> bounce
-        from fastapi.responses import JSONResponse, RedirectResponse
+        from fastapi.responses import RedirectResponse
 
         is_htmx = request.headers.get("HX-Request", "").lower() == "true"
         accept = request.headers.get("Accept", "")
@@ -142,9 +145,8 @@ def _install_auth_middleware(app: FastAPI, settings: Settings) -> None:
         if wants_html:
             from urllib.parse import quote
 
-            return RedirectResponse(
-                f"/login?next={quote(path, safe='/')}", status_code=303
-            )
+            destination = path + (f"?{request.url.query}" if request.url.query else "")
+            return RedirectResponse(f"/login?next={quote(destination, safe='/')}", status_code=303)
         return JSONResponse({"error": "login required"}, status_code=401)
 
 
@@ -183,6 +185,7 @@ def create_app(
     from netwatch.auth.oidc_routes import build_router as build_oidc_router
 
     app.include_router(build_oidc_router(settings=settings, templates=templates))
+    register_frontend(app, STATIC_DIR / "frontend" / "browser" / "index.html")
     _register_routes(app)
     return app
 
@@ -352,7 +355,7 @@ def _register_routes(app: FastAPI) -> None:
         kind: str = Form("personal"),
         allowed_ssids: str = Form(""),
         name: str = Form(""),
-    ) -> HTMLResponse:
+    ) -> Response:
         mac = normalize_mac(mac)
         requested_ssids = [s.strip() for s in allowed_ssids.split(",") if s.strip()]
         async with session_scope() as session:
@@ -369,6 +372,7 @@ def _register_routes(app: FastAPI) -> None:
                 name=name or None,
             )
         unifi_ok = await _apply_ssid_restrictions(settings, mac, ssids, unblock=True)
+        request.state.controller_ok = unifi_ok if settings.unifi.configured else None
         async with session_scope() as session:
             await record_action(
                 session,
@@ -383,6 +387,8 @@ def _register_routes(app: FastAPI) -> None:
                     "unifi_ok": unifi_ok,
                 },
             )
+        if request.headers.get("accept") == "application/json":
+            return mutation_response(request)
         return await _device_row(request, mac, templates)
 
     @app.post("/devices/{mac}/allow-ssid", response_class=HTMLResponse)
@@ -395,7 +401,7 @@ def _register_routes(app: FastAPI) -> None:
         filter_conn: str = Form(""),
         filter_owner: str = Form(""),
         filter_online: str = Form(""),
-    ) -> HTMLResponse:
+    ) -> Response:
         mac = normalize_mac(mac)
         ssid = ssid.strip()
         if not ssid:
@@ -414,6 +420,7 @@ def _register_routes(app: FastAPI) -> None:
                 name=device.name or None,
             )
         unifi_ok = await _apply_ssid_restrictions(settings, mac, ssids, unblock=True)
+        request.state.controller_ok = unifi_ok if settings.unifi.configured else None
         async with session_scope() as session:
             await record_action(
                 session,
@@ -428,6 +435,8 @@ def _register_routes(app: FastAPI) -> None:
                     "unifi_ok": unifi_ok,
                 },
             )
+        if request.headers.get("accept") == "application/json":
+            return mutation_response(request)
         if from_modal:
             return await _device_detail_modal(
                 request, mac, templates,
@@ -447,7 +456,7 @@ def _register_routes(app: FastAPI) -> None:
         filter_conn: str = Form(""),
         filter_owner: str = Form(""),
         filter_online: str = Form(""),
-    ) -> HTMLResponse:
+    ) -> Response:
         mac = normalize_mac(mac)
         ssid = ssid.strip()
         if not ssid:
@@ -469,11 +478,15 @@ def _register_routes(app: FastAPI) -> None:
                 name=device.name or None,
             )
         if ssids:
-            await _apply_ssid_restrictions(settings, mac, ssids)
+            request.state.controller_ok = await _apply_ssid_restrictions(settings, mac, ssids)
+            if not settings.unifi.configured:
+                request.state.controller_ok = None
         else:
-            await _block_client(settings, mac)
+            request.state.controller_ok = await _block_client(settings, mac)
             async with session_scope() as session:
                 await set_status(session, mac, DeviceStatus.BLOCKED)
+        if request.headers.get("accept") == "application/json":
+            return mutation_response(request)
         if from_modal:
             return await _device_detail_modal(
                 request, mac, templates,
@@ -493,7 +506,7 @@ def _register_routes(app: FastAPI) -> None:
         filter_conn: str = Form(""),
         filter_owner: str = Form(""),
         filter_online: str = Form(""),
-    ) -> HTMLResponse:
+    ) -> Response:
         mac = normalize_mac(mac)
         new_name = name.strip()
         if not new_name:
@@ -506,9 +519,12 @@ def _register_routes(app: FastAPI) -> None:
             from netwatch.unifi.client import UnifiClient
             try:
                 async with UnifiClient(settings.unifi) as unifi:
-                    await unifi.rename_client(mac, new_name)
+                    request.state.controller_ok = await unifi.rename_client(mac, new_name)
             except Exception as exc:  # noqa: BLE001
+                request.state.controller_ok = False
                 log.warning("ui.rename.unifi_failed", mac=mac, error=repr(exc))
+        if request.headers.get("accept") == "application/json":
+            return mutation_response(request)
         if from_modal:
             return await _device_detail_modal(
                 request, mac, templates,
@@ -527,13 +543,15 @@ def _register_routes(app: FastAPI) -> None:
         filter_conn: str = Form(""),
         filter_owner: str = Form(""),
         filter_online: str = Form(""),
-    ) -> HTMLResponse:
+    ) -> Response:
         mac = normalize_mac(mac)
         async with session_scope() as session:
             device = await get_device(session, mac)
             if device is None:
                 raise HTTPException(404, f"no such device: {mac}")
             device.owner = owner.strip()
+        if request.headers.get("accept") == "application/json":
+            return mutation_response(request)
         return await _device_detail_modal(
             request,
             mac,
@@ -546,7 +564,7 @@ def _register_routes(app: FastAPI) -> None:
         )
 
     @app.post("/devices/{mac}/unapprove", response_class=HTMLResponse)
-    async def unapprove(mac: str, request: Request) -> HTMLResponse:
+    async def unapprove(mac: str, request: Request) -> Response:
         from netwatch.policy import cooldown
 
         mac = normalize_mac(mac)
@@ -567,9 +585,11 @@ def _register_routes(app: FastAPI) -> None:
             try:
                 async with UnifiClient(settings.unifi) as unifi:
                     await unifi.clear_ssid_restrictions(mac)
-                    await unifi.block_client(mac)
+                    request.state.controller_ok = await unifi.block_client(mac)
             except Exception:  # noqa: BLE001
-                pass
+                request.state.controller_ok = False
+        if request.headers.get("accept") == "application/json":
+            return mutation_response(request)
         return await _device_row(request, mac, templates)
 
     @app.post("/devices/{mac}/allow-all-ssids", response_class=HTMLResponse)
@@ -581,7 +601,7 @@ def _register_routes(app: FastAPI) -> None:
         filter_conn: str = Form(""),
         filter_owner: str = Form(""),
         filter_online: str = Form(""),
-    ) -> HTMLResponse:
+    ) -> Response:
         mac = normalize_mac(mac)
         async with session_scope() as session:
             device = await get_device(session, mac)
@@ -598,7 +618,10 @@ def _register_routes(app: FastAPI) -> None:
                 allowed_ssids=ssids,
                 name=device.name or None,
             )
-        await _apply_ssid_restrictions(settings, mac, ssids, unblock=True)
+        unifi_ok = await _apply_ssid_restrictions(settings, mac, ssids, unblock=True)
+        request.state.controller_ok = unifi_ok if settings.unifi.configured else None
+        if request.headers.get("accept") == "application/json":
+            return mutation_response(request)
         if from_modal:
             return await _device_detail_modal(
                 request, mac, templates,
@@ -609,25 +632,22 @@ def _register_routes(app: FastAPI) -> None:
         return await _device_row(request, mac, templates)
 
     @app.post("/devices/{mac}/block", response_class=HTMLResponse)
-    async def block(mac: str, request: Request) -> HTMLResponse:
+    async def block(mac: str, request: Request) -> Response:
         mac = normalize_mac(mac)
         async with session_scope() as session:
             await set_status(session, mac, DeviceStatus.BLOCKED)
-        # Best-effort actual block at UniFi
-        from netwatch.unifi.client import UnifiClient
-
-        try:
-            async with UnifiClient(settings.unifi) as unifi:
-                await unifi.block_client(mac)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("ui.block.failed", mac=mac, error=repr(exc))
+        request.state.controller_ok = await _block_client(settings, mac)
+        if request.headers.get("accept") == "application/json":
+            return mutation_response(request)
         return await _device_row(request, mac, templates)
 
     @app.post("/devices/{mac}/unblock", response_class=HTMLResponse)
-    async def unblock(mac: str, request: Request) -> HTMLResponse:
+    async def unblock(mac: str, request: Request) -> Response:
         mac = normalize_mac(mac)
         engine = PolicyEngine(settings)
-        await engine.unblock(mac)
+        request.state.controller_ok = await engine.unblock(mac)
+        if request.headers.get("accept") == "application/json":
+            return mutation_response(request)
         return await _device_row(request, mac, templates)
 
     # ----- Policies CRUD -------------------------------------------------
@@ -1029,16 +1049,17 @@ async def _apply_ssid_restrictions(
         return False
 
 
-async def _block_client(settings: Settings, mac: str) -> None:
+async def _block_client(settings: Settings, mac: str) -> bool | None:
     if not settings.unifi.configured:
-        return
+        return None
     from netwatch.unifi.client import UnifiClient
 
     try:
         async with UnifiClient(settings.unifi) as unifi:
-            await unifi.block_client(mac)
+            return await unifi.block_client(mac)
     except Exception as exc:  # noqa: BLE001
         log.warning("ui.block.failed", mac=mac, error=repr(exc))
+        return False
 
 
 def _cleanup_dir(path: Path):
