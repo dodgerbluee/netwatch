@@ -44,10 +44,18 @@ nw-shell { display: grid; grid-template-rows: auto auto 1fr; align-content: star
 .mobile-nav { display: none; }
 .topbar { grid-area: 1 / 2; display: flex; align-items: center; justify-content: space-between; min-height: 68px; gap: 12px; padding: 8px clamp(18px, 4vw, 47px); background: var(--surface); border-bottom: 1px solid var(--border); }
 .location { font-size: .92rem; font-weight: 650; }
-.tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.theme-control { display: flex; align-items: center; gap: 5px; color: var(--muted); }
-.theme-control select { width: 88px; font-size: .86rem; }
-.profile { color: var(--text); display: inline-flex; align-items: center; gap: 9px; min-height: 44px; text-decoration: none; font-weight: 640; font-size: .86rem; }
+.profile { position: relative; margin-left: auto; }
+.profile-trigger { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 3px 8px; border-radius: 9px; color: var(--text); font-weight: 640; font-size: .86rem; list-style: none; cursor: pointer; }
+.profile-trigger::-webkit-details-marker { display: none; }
+.profile-trigger:hover, .profile[open] .profile-trigger { background: var(--hover); }
+.profile-chevron { width: 7px; height: 7px; margin: -4px 2px 0 2px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; rotate: 45deg; }
+.profile[open] .profile-chevron { rotate: 225deg; margin-top: 3px; }
+.profile-dropdown { position: absolute; z-index: 4; top: calc(100% + 7px); right: 0; width: min(245px, calc(100vw - 26px)); padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 12px 32px #08152733; }
+.profile-dropdown a, .theme-control { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 5px 8px; border-radius: 8px; color: var(--text); font-size: .9rem; font-weight: 600; }
+.profile-dropdown a:hover, .profile-dropdown a[aria-current] { color: var(--accent); background: var(--accent-bg); }
+.theme-control { justify-content: space-between; }
+.theme-control > span { display: flex; align-items: center; gap: 9px; }
+.theme-control select { width: 92px; font-size: .86rem; }
 .profile-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .avatar { display: grid; place-items: center; width: 35px; height: 35px; border-radius: 50%; background: var(--accent-bg); color: var(--accent); }
 .icon { display: inline-block; flex: 0 0 auto; width: 19px; height: 19px; vertical-align: middle; background: currentColor; mask: var(--icon) center / contain no-repeat; }
@@ -66,7 +74,7 @@ nw-shell, nw-shell * { box-sizing: border-box; }
 nw-shell [hidden] { display: none !important; }
 nw-shell > :is(main, .bridge-content) { grid-area: 3 / 2; width: 100%; min-width: 0; }
 nw-shell .dot { display: inline-block; flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-nw-shell .brand, nw-shell .profile, nw-shell .nav a { text-decoration: none; }
+nw-shell .brand, nw-shell .profile-dropdown a, nw-shell .nav a { text-decoration: none; }
 nw-shell :focus-visible, select.nw-select:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
 .mobile-enforcement { display: none; }
 
@@ -115,8 +123,8 @@ select.nw-select:hover { background-color: var(--surface-soft); }
   .mobile-nav summary::-webkit-details-marker { display: none; }
   .mobile-nav nav { position: absolute; top: 67px; right: 10px; left: 10px; padding: 9px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); box-shadow: var(--shadow); }
   .topbar { justify-content: flex-end; min-height: 63px; padding: 8px 15px 8px 8px; }
-  .location, .profile-name, .theme-control > .icon { display: none; }
-  .tools { flex-wrap: nowrap; gap: 7px; }
+  .location, .profile-name { display: none; }
+  .profile-trigger { padding-inline: 5px; }
   .mobile-enforcement { grid-area: 2 / 1 / 3 / -1; display: flex; align-items: center; gap: 7px; padding: 12px 15px 0; color: var(--muted); font-size: .83rem; font-weight: 640; }
   .mobile-enforcement .dot { color: var(--warning); }
   .mobile-enforcement.enabled .dot { color: var(--good); }
@@ -125,5 +133,4 @@ select.nw-select:hover { background-color: var(--surface-soft); }
   .sidebar { padding-left: 10px; }
   .topbar { padding-right: 10px; }
   .brand { font-size: 1.25rem; gap: 7px; }
-  .theme-control select { width: 80px; }
 }
