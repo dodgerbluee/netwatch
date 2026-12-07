@@ -39,8 +39,6 @@ from netwatch.config import Settings
 from sqlalchemy import update
 
 from netwatch.db.models import (
-    ActionKind,
-    ActionResult,
     Device,
     DeviceKind,
     DeviceStatus,
@@ -51,7 +49,6 @@ from netwatch.db.repository import (
     list_devices,
     list_owners,
     list_policies,
-    record_action,
     recent_sightings,
     upsert_policy,
 )

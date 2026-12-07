@@ -119,7 +119,10 @@ class PolicyEngine:
                     kind=ActionKind.BLOCK,
                     result=ActionResult.OK if blocked else ActionResult.FAILED,
                     reason=decision.reason,
-                    context={"verdict": decision.verdict.value, "scope": "wlan" if scoped else "global"},
+                    context={
+                        "verdict": decision.verdict.value,
+                        "scope": "wlan" if scoped else "global",
+                    },
                 )
                 if blocked:
                     first_block = not was_blocked
@@ -158,7 +161,9 @@ class PolicyEngine:
         try:
             async with UnifiClient(self._settings.unifi) as unifi:
                 if scoped:
-                    await unifi.enforce_ssid_restrictions(event.mac, {event.ssid}, only_ssid=event.ssid)
+                    await unifi.enforce_ssid_restrictions(
+                        event.mac, {event.ssid}, only_ssid=event.ssid
+                    )
                     return True
                 return await unifi.block_client(event.mac)
         except Exception as exc:  # noqa: BLE001
