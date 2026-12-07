@@ -3,7 +3,6 @@ const navigation = [
   ['/networks', 'Networks', 'wifi'],
   ['/policies', 'Policies', 'shield'],
   ['/history', 'Activity', 'activity'],
-  ['/settings', 'Settings', 'settings'],
 ];
 
 class NetwatchShell extends HTMLElement {
@@ -12,6 +11,28 @@ class NetwatchShell extends HTMLElement {
   connectedCallback() {
     if (!this.header) this.build();
     this.update();
+    this.listeners = new AbortController();
+    const options = { signal: this.listeners.signal };
+    const menus = [this.mobileMenu, this.profile];
+    for (const menu of menus) {
+      menu.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || !menu.open) return;
+        menu.open = false;
+        menu.querySelector('summary').focus();
+      }, options);
+    }
+    document.addEventListener('pointerdown', event => {
+      for (const menu of menus) {
+        if (!menu.contains(event.target)) menu.open = false;
+      }
+    }, options);
+    window.addEventListener('pageshow', () => {
+      for (const menu of menus) menu.open = false;
+    }, options);
+  }
+
+  disconnectedCallback() {
+    this.listeners?.abort();
   }
 
   attributeChangedCallback() {
@@ -21,7 +42,8 @@ class NetwatchShell extends HTMLElement {
   build() {
     const path = location.pathname.replace(/\/$/, '') || '/';
     const section = path === '/mqtt' ? '/history' : path.startsWith('/device/') ? '/' : path;
-    const title = path.startsWith('/device/') ? 'Device' : navigation.find(([url]) => url === section)?.[1];
+    const title = path === '/settings' ? 'Settings' : path.startsWith('/device/')
+      ? 'Device' : navigation.find(([url]) => url === section)?.[1];
     const links = navigation.map(([url, label, icon]) =>
       `<a href="${url}"${url === section ? ' aria-current="page"' : ''}>
         <span class="icon ${icon}" aria-hidden="true"></span>${label}
@@ -47,17 +69,23 @@ class NetwatchShell extends HTMLElement {
       </aside>
       <header class="topbar">
         <span class="location">${title ?? ''}</span>
-        <div class="tools">
-          <label class="theme-control">
-            <span class="icon sun" aria-hidden="true"></span><span class="sr-only">Appearance</span>
-            <select class="nw-select" data-theme-picker>
-              <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
-            </select>
-          </label>
-          <a class="profile" href="/settings" hidden>
+        <details class="profile" hidden>
+          <summary class="profile-trigger">
             <span class="avatar" aria-hidden="true"></span><span class="profile-name"></span>
-          </a>
-        </div>
+            <span class="profile-chevron" aria-hidden="true"></span>
+          </summary>
+          <div class="profile-dropdown">
+            <a href="/settings"${path === '/settings' ? ' aria-current="page"' : ''}>
+              <span class="icon settings" aria-hidden="true"></span>Settings
+            </a>
+            <label class="theme-control">
+              <span><span class="icon sun" aria-hidden="true"></span>Appearance</span>
+              <select class="nw-select" data-theme-picker>
+                <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+              </select>
+            </label>
+          </div>
+        </details>
       </header>
       <div class="mobile-enforcement" hidden>
         <span class="dot" aria-hidden="true"></span><span></span>
@@ -69,19 +97,13 @@ class NetwatchShell extends HTMLElement {
     this.profile = this.querySelector('.profile');
     this.enforcement = this.querySelector('.enforcement');
     this.mobileEnforcement = this.querySelector('.mobile-enforcement');
-    const menu = this.querySelector('.mobile-nav');
-    menu.addEventListener('keydown', event => {
-      if (event.key !== 'Escape' || !menu.open) return;
-      menu.open = false;
-      menu.querySelector('summary').focus();
-    });
-    window.addEventListener('pageshow', () => { menu.open = false; });
+    this.mobileMenu = this.querySelector('.mobile-nav');
   }
 
   update() {
     const user = this.getAttribute('user') || '';
     this.profile.hidden = !user;
-    this.profile.setAttribute('aria-label', 'Account settings for ' + user);
+    this.profile.querySelector('summary').setAttribute('aria-label', 'Account menu for ' + user);
     this.profile.querySelector('.avatar').textContent = user.slice(0, 1).toUpperCase();
     this.profile.querySelector('.profile-name').textContent = user;
 
