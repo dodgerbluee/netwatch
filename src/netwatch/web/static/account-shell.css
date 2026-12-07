@@ -56,6 +56,7 @@ nw-shell { display: grid; grid-template-rows: auto auto 1fr; align-content: star
 .theme-control { justify-content: space-between; }
 .theme-control > span { display: flex; align-items: center; gap: 9px; }
 .theme-control select { width: 92px; font-size: .86rem; }
+.profile-mobile-label { display: none; }
 .profile-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .avatar { display: grid; place-items: center; width: 35px; height: 35px; border-radius: 50%; background: var(--accent-bg); color: var(--accent); }
 .icon { display: inline-block; flex: 0 0 auto; width: 19px; height: 19px; vertical-align: middle; background: currentColor; mask: var(--icon) center / contain no-repeat; }
@@ -124,7 +125,10 @@ select.nw-select:hover { background-color: var(--surface-soft); }
   .mobile-nav nav { position: absolute; top: 67px; right: 10px; left: 10px; padding: 9px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); box-shadow: var(--shadow); }
   .topbar { justify-content: flex-end; min-height: 63px; padding: 8px 15px 8px 8px; }
   .location, .profile-name { display: none; }
-  .profile-trigger { padding-inline: 5px; }
+  .profile-mobile-label { display: inline; }
+  .profile-trigger { gap: 6px; padding-inline: 7px; border: 1px solid var(--border); }
+  .profile-trigger .avatar { width: 28px; height: 28px; }
+  .profile-chevron { margin-inline: 0 2px; }
   .mobile-enforcement { grid-area: 2 / 1 / 3 / -1; display: flex; align-items: center; gap: 7px; padding: 12px 15px 0; color: var(--muted); font-size: .83rem; font-weight: 640; }
   .mobile-enforcement .dot { color: var(--warning); }
   .mobile-enforcement.enabled .dot { color: var(--good); }
