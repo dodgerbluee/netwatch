@@ -56,7 +56,7 @@ test('mobile dark mode, review workflow, confirmation and settings bridge', asyn
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).not.toBeVisible();
   await page.getByRole('button', { name: 'Approve device', exact: true }).click();
-  await expect(page.getByText('Device updated.')).toBeVisible();
+  await expect(page.getByText(/Device updated\./)).toBeVisible();
   await expect(page.getByText('Approved', { exact: true })).toBeVisible();
   await expect.poll(async () => {
     const response = await page.request.get('/api/ui/device/' + tablet, {
@@ -113,4 +113,46 @@ test('session expiry offers sign-in and settings preserve user permissions', asy
   await page.getByRole('button', { name: 'Refresh' }).click();
   await expect(page.getByRole('heading', { name: 'Sign-in required' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login?next=%2F');
+});
+
+test('controller rejection stays visible and retry clears both blocklists', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await login(page, '/?status=blocked');
+  await page.getByLabel('Appearance').selectOption('dark');
+  await expect(page.getByText('Blocked in UniFi', { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('01-before-blocked-mobile.png'), fullPage: true });
+  await page.getByRole('link', { name: /Studio workstation/ }).click();
+  await expect(page.getByText('Approved', { exact: true })).toBeVisible();
+  await page.request.post('/fixture/controller/reject-wlan');
+  await page.getByRole('button', { name: 'Unblock device', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('02-unblock-confirmation-mobile.png'), fullPage: true });
+  await page.getByRole('dialog').getByRole('button', { name: 'Unblock device' }).click();
+  await expect(page.getByText(/UniFi did not confirm/)).toBeVisible();
+  await expect(page.getByText('Blocked in UniFi', { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('03-controller-rejection-mobile.png'), fullPage: true });
+
+  await page.request.post('/fixture/controller/allow');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByLabel('Appearance').selectOption('light');
+  await page.getByRole('button', { name: 'Unblock device', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Unblock device' }).click();
+  await expect(page.getByText(/UniFi verified the change/)).toBeVisible();
+  await expect(page.getByText('Blocked in UniFi', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Approved', { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('04-verified-recovery-desktop.png'), fullPage: true });
+  const response = await page.request.post('/fixture/controller/allow');
+  const state = await response.json();
+  expect(state.users['02:00:00:00:00:03'].blocked).toBeUndefined();
+  expect(state.wlans['Workshop / IoT'].mac_filter_list).toEqual(['02:00:00:00:00:04']);
+  expect(state.wlans['Private IoT']).toMatchObject({
+    mac_filter_policy: 'allow',
+    mac_filter_list: ['02:00:00:00:00:04'],
+    mac_filter_enabled: true,
+  });
+  await page.getByRole('button', { name: 'Access', exact: true }).click();
+  await expect(page.getByText('Explicitly allowed', { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('05-preserved-network-access-desktop.png'), fullPage: true });
+  await page.getByRole('link', { name: 'Back to devices' }).click();
+  await expect(page.getByText('No devices match')).toBeVisible();
 });

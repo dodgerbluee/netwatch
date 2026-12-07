@@ -20,8 +20,8 @@ from netwatch.db.session import session_scope
 from netwatch.mac import normalize_mac
 
 DEVICE_FIELDS = (
-    "mac name hostname oui kind owner status allowed_ssids notes last_ssid last_ip "
-    "last_ap_mac last_seen_at first_seen_at connection_type is_online"
+    "mac name hostname oui kind owner status allowed_ssids denied_ssids notes last_ssid last_ip "
+    "last_ap_mac last_seen_at first_seen_at connection_type is_online controller_blocked"
 )
 POLICY_FIELDS = (
     "id ssid internal_name vlan allow_kinds allow_owners auto_block_unknown "

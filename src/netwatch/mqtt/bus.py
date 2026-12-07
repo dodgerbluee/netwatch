@@ -25,6 +25,7 @@ class DecisionEvent:
     # Cooldown-gated by the engine; the publisher fires the non-retained
     # event topic only when set.
     notify: bool = False
+    blocked: bool = False
 
 
 _queue: asyncio.Queue[DecisionEvent] = asyncio.Queue(maxsize=1024)
@@ -37,6 +38,7 @@ async def publish_decision(
     device_name: str = "",
     first_block: bool = False,
     notify: bool = False,
+    blocked: bool = False,
 ) -> None:
     """Non-blocking publish. Drops oldest if the queue overflows so we
     never stall the policy engine on a slow broker."""
@@ -47,6 +49,7 @@ async def publish_decision(
         device_name=device_name,
         first_block=first_block,
         notify=notify,
+        blocked=blocked,
     )
     try:
         _queue.put_nowait(de)

@@ -30,11 +30,12 @@ def make_event(mac: str):
     def _factory(
         *,
         ssid: str = "kidnapped bandwidth",
+        event_mac: str | None = None,
         event: SightingEvent = SightingEvent.CONNECTED,
         hostname: str = "test-host",
     ) -> NetworkEvent:
         return NetworkEvent(
-            mac=mac,
+            mac=event_mac or mac,
             event=event,
             ssid=ssid,
             hostname=hostname,

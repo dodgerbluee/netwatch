@@ -48,6 +48,9 @@ def decide(
     (block, notify, log).
     """
 
+    if device.controller_blocked:
+        return Decision(Verdict.REBLOCK, False, "info", "UniFi global block already confirmed")
+
     # ---- 1. Flagged trumps everything ----------------------------------
     if device.status == DeviceStatus.FLAGGED:
         return Decision(
@@ -72,11 +75,16 @@ def decide(
 
     # ---- 3. Known device — check SSID compliance ----------------------
     if device.status == DeviceStatus.KNOWN:
+        if event.ssid in (device.denied_ssids or []):
+            return Decision(
+                Verdict.NOTIFY_WRONG_SSID, enforcement_enabled, "warning",
+                f"device {device.mac} joined explicitly denied network {event.ssid!r}",
+            )
         if event.ssid and event.ssid not in (device.allowed_ssids or []):
             # Cross-check the SSID policy too: if the SSID's policy
             # accepts the device's kind/owner, we treat it as allowed
             # implicitly (e.g., a personal device of an allowed owner).
-            if not _policy_implicitly_allows(policy, device):
+            if not policy_implicitly_allows(policy, device):
                 block = enforcement_enabled and bool(
                     policy and policy.block_wrong_ssid
                 )
@@ -110,7 +118,7 @@ def decide(
     )
 
 
-def _policy_implicitly_allows(policy: Policy | None, device: Device) -> bool:
+def policy_implicitly_allows(policy: Policy | None, device: Device) -> bool:
     """Return True if the SSID policy already accepts this device.
 
     e.g., a personal device owned by an adult on the Trusted SSID — we

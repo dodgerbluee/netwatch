@@ -19,7 +19,7 @@ import tempfile
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -39,8 +39,6 @@ from netwatch.config import Settings
 from sqlalchemy import update
 
 from netwatch.db.models import (
-    ActionKind,
-    ActionResult,
     Device,
     DeviceKind,
     DeviceStatus,
@@ -51,16 +49,13 @@ from netwatch.db.repository import (
     list_devices,
     list_owners,
     list_policies,
-    record_action,
     recent_sightings,
-    set_known,
-    set_status,
     upsert_policy,
 )
 from netwatch.db.session import get_engine, session_scope
 from netwatch.logging import get_logger
 from netwatch.mac import normalize_mac
-from netwatch.policy.engine import PolicyEngine
+from netwatch.policy.access import change_access
 from netwatch.web.frontend import mutation_response, register_frontend
 
 log = get_logger(__name__)
@@ -356,37 +351,13 @@ def _register_routes(app: FastAPI) -> None:
         allowed_ssids: str = Form(""),
         name: str = Form(""),
     ) -> Response:
-        mac = normalize_mac(mac)
-        requested_ssids = [s.strip() for s in allowed_ssids.split(",") if s.strip()]
-        async with session_scope() as session:
-            device = await get_device(session, mac)
-            if device is None:
-                raise HTTPException(404, f"no such device: {mac}")
-            ssids = _merge_ssids(device.allowed_ssids if device else [], requested_ssids)
-            await set_known(
-                session,
-                mac,
-                kind=DeviceKind(kind),
-                owner=owner,
-                allowed_ssids=ssids,
-                name=name or None,
-            )
-        unifi_ok = await _apply_ssid_restrictions(settings, mac, ssids, unblock=True)
-        request.state.controller_ok = unifi_ok if settings.unifi.configured else None
-        async with session_scope() as session:
-            await record_action(
-                session,
-                mac=mac,
-                ssid=",".join(ssids),
-                kind=ActionKind.APPROVE,
-                result=ActionResult.OK if unifi_ok else ActionResult.FAILED,
-                reason="manual approve",
-                context={
-                    "allowed_ssids": ssids,
-                    "source": "web",
-                    "unifi_ok": unifi_ok,
-                },
-            )
+        requested = (await request.form()).getlist("ssid")
+        ssids = [str(value) for value in requested] or [
+            value.strip() for value in allowed_ssids.split(",") if value.strip()
+        ]
+        await _change_access(
+            request, mac, "approve", ssids=ssids, owner=owner, kind=DeviceKind(kind), name=name
+        )
         if request.headers.get("accept") == "application/json":
             return mutation_response(request)
         return await _device_row(request, mac, templates)
@@ -402,39 +373,9 @@ def _register_routes(app: FastAPI) -> None:
         filter_owner: str = Form(""),
         filter_online: str = Form(""),
     ) -> Response:
-        mac = normalize_mac(mac)
-        ssid = ssid.strip()
-        if not ssid:
+        if not ssid.strip():
             raise HTTPException(400, "ssid is required")
-        async with session_scope() as session:
-            device = await get_device(session, mac)
-            if device is None:
-                raise HTTPException(404, f"no such device: {mac}")
-            ssids = _merge_ssids(device.allowed_ssids or [], [ssid])
-            await set_known(
-                session,
-                mac,
-                kind=DeviceKind(device.kind),
-                owner=device.owner,
-                allowed_ssids=ssids,
-                name=device.name or None,
-            )
-        unifi_ok = await _apply_ssid_restrictions(settings, mac, ssids, unblock=True)
-        request.state.controller_ok = unifi_ok if settings.unifi.configured else None
-        async with session_scope() as session:
-            await record_action(
-                session,
-                mac=mac,
-                ssid=ssid,
-                kind=ActionKind.APPROVE,
-                result=ActionResult.OK if unifi_ok else ActionResult.FAILED,
-                reason=f"allowed on SSID {ssid!r}",
-                context={
-                    "allowed_ssids": ssids,
-                    "source": "web",
-                    "unifi_ok": unifi_ok,
-                },
-            )
+        await _change_access(request, mac, "allow", ssids=[ssid])
         if request.headers.get("accept") == "application/json":
             return mutation_response(request)
         if from_modal:
@@ -457,34 +398,9 @@ def _register_routes(app: FastAPI) -> None:
         filter_owner: str = Form(""),
         filter_online: str = Form(""),
     ) -> Response:
-        mac = normalize_mac(mac)
-        ssid = ssid.strip()
-        if not ssid:
+        if not ssid.strip():
             raise HTTPException(400, "ssid is required")
-        async with session_scope() as session:
-            device = await get_device(session, mac)
-            if device is None:
-                raise HTTPException(404, f"no such device: {mac}")
-            policies = await list_policies(session)
-            known_ssids = [p.ssid for p in policies]
-            current = device.allowed_ssids or known_ssids
-            ssids = [s for s in current if s.lower() != ssid.lower()]
-            await set_known(
-                session,
-                mac,
-                kind=DeviceKind(device.kind),
-                owner=device.owner,
-                allowed_ssids=ssids,
-                name=device.name or None,
-            )
-        if ssids:
-            request.state.controller_ok = await _apply_ssid_restrictions(settings, mac, ssids)
-            if not settings.unifi.configured:
-                request.state.controller_ok = None
-        else:
-            request.state.controller_ok = await _block_client(settings, mac)
-            async with session_scope() as session:
-                await set_status(session, mac, DeviceStatus.BLOCKED)
+        await _change_access(request, mac, "deny", ssid=ssid)
         if request.headers.get("accept") == "application/json":
             return mutation_response(request)
         if from_modal:
@@ -565,29 +481,7 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/devices/{mac}/unapprove", response_class=HTMLResponse)
     async def unapprove(mac: str, request: Request) -> Response:
-        from netwatch.policy import cooldown
-
-        mac = normalize_mac(mac)
-        async with session_scope() as session:
-            await session.execute(
-                update(Device)
-                .where(Device.mac == mac)
-                .values(
-                    status=DeviceStatus.UNAPPROVED,
-                    kind=DeviceKind.UNKNOWN,
-                    owner="",
-                    allowed_ssids=[],
-                )
-            )
-        cooldown.clear(mac)
-        if settings.unifi.configured:
-            from netwatch.unifi.client import UnifiClient
-            try:
-                async with UnifiClient(settings.unifi) as unifi:
-                    await unifi.clear_ssid_restrictions(mac)
-                    request.state.controller_ok = await unifi.block_client(mac)
-            except Exception:  # noqa: BLE001
-                request.state.controller_ok = False
+        await _change_access(request, mac, "unapprove")
         if request.headers.get("accept") == "application/json":
             return mutation_response(request)
         return await _device_row(request, mac, templates)
@@ -602,24 +496,9 @@ def _register_routes(app: FastAPI) -> None:
         filter_owner: str = Form(""),
         filter_online: str = Form(""),
     ) -> Response:
-        mac = normalize_mac(mac)
         async with session_scope() as session:
-            device = await get_device(session, mac)
-            if device is None:
-                raise HTTPException(404, f"no such device: {mac}")
-            policies = await list_policies(session)
-            all_ssids = [p.ssid for p in policies]
-            ssids = _merge_ssids(device.allowed_ssids or [], all_ssids)
-            await set_known(
-                session,
-                mac,
-                kind=DeviceKind(device.kind),
-                owner=device.owner,
-                allowed_ssids=ssids,
-                name=device.name or None,
-            )
-        unifi_ok = await _apply_ssid_restrictions(settings, mac, ssids, unblock=True)
-        request.state.controller_ok = unifi_ok if settings.unifi.configured else None
+            ssids = [policy.ssid for policy in await list_policies(session)]
+        await _change_access(request, mac, "allow", ssids=ssids)
         if request.headers.get("accept") == "application/json":
             return mutation_response(request)
         if from_modal:
@@ -633,19 +512,14 @@ def _register_routes(app: FastAPI) -> None:
 
     @app.post("/devices/{mac}/block", response_class=HTMLResponse)
     async def block(mac: str, request: Request) -> Response:
-        mac = normalize_mac(mac)
-        async with session_scope() as session:
-            await set_status(session, mac, DeviceStatus.BLOCKED)
-        request.state.controller_ok = await _block_client(settings, mac)
+        await _change_access(request, mac, "block")
         if request.headers.get("accept") == "application/json":
             return mutation_response(request)
         return await _device_row(request, mac, templates)
 
     @app.post("/devices/{mac}/unblock", response_class=HTMLResponse)
     async def unblock(mac: str, request: Request) -> Response:
-        mac = normalize_mac(mac)
-        engine = PolicyEngine(settings)
-        request.state.controller_ok = await engine.unblock(mac)
+        await _change_access(request, mac, "unblock")
         if request.headers.get("accept") == "application/json":
             return mutation_response(request)
         return await _device_row(request, mac, templates)
@@ -993,7 +867,9 @@ def _matches_device_filters(
     owner: str,
     online: str = "",
 ) -> bool:
-    if status and device.status != status:
+    if status == DeviceStatus.BLOCKED and not device.controller_blocked:
+        return False
+    if status and status != DeviceStatus.BLOCKED and device.status != status:
         return False
     if connection_type and device.connection_type != connection_type:
         return False
@@ -1008,58 +884,13 @@ def _matches_device_filters(
     return True
 
 
-def _merge_ssids(existing: list[str], additions: list[str]) -> list[str]:
-    seen: set[str] = set()
-    merged: list[str] = []
-    for ssid in [*existing, *additions]:
-        key = ssid.lower()
-        if ssid and key not in seen:
-            seen.add(key)
-            merged.append(ssid)
-    return merged
-
-
-async def _apply_ssid_restrictions(
-    settings: Settings,
-    mac: str,
-    allowed_ssids: list[str],
-    *,
-    unblock: bool = False,
-) -> bool:
-    if not settings.unifi.configured:
-        return True
-    from netwatch.unifi.client import UnifiClient
-
+async def _change_access(request: Request, mac: str, action: str, **kwargs: Any) -> None:
     try:
-        async with UnifiClient(settings.unifi) as unifi:
-            if unblock:
-                ok = await unifi.unblock_client(mac)
-                if not ok:
-                    return False
-            if allowed_ssids:
-                try:
-                    await unifi.enforce_ssid_restrictions(mac, allowed_ssids)
-                except Exception:
-                    if unblock:
-                        await unifi.block_client(mac)
-                    raise
-        return True
-    except Exception as exc:  # noqa: BLE001
-        log.warning("ui.ssid_access.unifi_failed", mac=mac, error=repr(exc))
-        return False
-
-
-async def _block_client(settings: Settings, mac: str) -> bool | None:
-    if not settings.unifi.configured:
-        return None
-    from netwatch.unifi.client import UnifiClient
-
-    try:
-        async with UnifiClient(settings.unifi) as unifi:
-            return await unifi.block_client(mac)
-    except Exception as exc:  # noqa: BLE001
-        log.warning("ui.block.failed", mac=mac, error=repr(exc))
-        return False
+        request.state.controller_ok = await change_access(
+            request.app.state.settings, mac, action, source="web", **kwargs
+        )
+    except LookupError as exc:
+        raise HTTPException(404, "Device not found") from exc
 
 
 def _cleanup_dir(path: Path):

@@ -80,6 +80,30 @@ def _add_missing_columns(conn: object) -> None:
 
     from netwatch.mac import normalize_mac
 
+    columns = {row[1] for row in conn.execute(text("PRAGMA table_info(devices)"))}  # type: ignore[attr-defined]
+    if "controller_blocked" not in columns:
+        conn.execute(text(  # type: ignore[attr-defined]
+            "ALTER TABLE devices ADD COLUMN controller_blocked BOOLEAN NOT NULL DEFAULT 0"
+        ))
+    if "denied_ssids" not in columns:
+        conn.execute(text(  # type: ignore[attr-defined]
+            "ALTER TABLE devices ADD COLUMN denied_ssids JSON NOT NULL DEFAULT '[]'"
+        ))
+    # Trust the deployed status over the stale is_blocked column left by the
+    # reverted migration. Replaying this step is harmless after conversion.
+    conn.execute(  # type: ignore[attr-defined]
+        text("""
+        UPDATE devices
+        SET controller_blocked = 1,
+            status = CASE WHEN (
+                SELECT CASE WHEN json_valid(context) THEN json_extract(context, '$.verdict') END
+                FROM actions
+                WHERE actions.mac = devices.mac AND kind = 'block' AND result = 'ok'
+                ORDER BY created_at DESC, id DESC LIMIT 1
+            ) = 'notify_wrong_ssid' THEN 'known' ELSE 'unapproved' END
+        WHERE status = 'blocked'
+    """))
+
     try:
         cols = {
             row[1]
