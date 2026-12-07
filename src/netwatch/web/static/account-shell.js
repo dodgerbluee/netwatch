@@ -72,6 +72,7 @@ class NetwatchShell extends HTMLElement {
         <details class="profile" hidden>
           <summary class="profile-trigger">
             <span class="avatar" aria-hidden="true"></span><span class="profile-name"></span>
+            <span class="profile-mobile-label">Account</span>
             <span class="profile-chevron" aria-hidden="true"></span>
           </summary>
           <div class="profile-dropdown">
