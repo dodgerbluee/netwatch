@@ -48,6 +48,20 @@ test('desktop inventory, URL filters, activity and keyboard navigation', async (
   await expect(page.getByText(/via web/)).toBeVisible();
 });
 
+test('mobile account menu is visible and fits a 320px screen', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await login(page);
+  await expect(accountMenu(page).getByText('Account', { exact: true })).toBeVisible();
+  await accountMenu(page).click();
+  const menu = page.locator('.profile-dropdown');
+  await expect(menu.getByRole('link', { name: 'Settings' })).toBeVisible();
+  await expect(menu.getByRole('combobox', { name: 'Appearance' })).toBeVisible();
+  const bounds = await menu.boundingBox();
+  expect(bounds!.x).toBeGreaterThanOrEqual(0);
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});
+
 test('mobile dark mode, review workflow, confirmation and settings bridge', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page);
