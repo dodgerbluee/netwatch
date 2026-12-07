@@ -5,20 +5,41 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import uvicorn
 from fastapi import FastAPI
+from unifi_fixture import Controller
 
 from netwatch.auth.passwords import hash_password
-from netwatch.config import BootSettings, Settings
+from netwatch.config import BootSettings, Settings, UniFiConfig
 from netwatch.db.models import Action, Device, Policy, Sighting, User
 from netwatch.db.session import get_engine, init_db, session_scope
+from netwatch.unifi.client import UnifiClient
 from netwatch.web.app import create_app
+
+controller = Controller()
+station = "02:00:00:00:00:03"
+bystander = "02:00:00:00:00:04"
+
+
+async def controller_entry(client: UnifiClient) -> UnifiClient:
+    return await controller.enter(client)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await init_db(app.state.settings)
+    app.state.settings.unifi = UniFiConfig(
+        host="http://controller.test", username="test", password="fixture"  # noqa: S106
+    )
+    for index in range(1, 5):
+        mac = f"02:00:00:00:00:{index:02d}"
+        controller.users[mac] = {"mac": mac}
+    controller.users[station]["blocked"] = True
+    controller.wlan("Workshop / IoT", [station, bystander])
+    controller.wlan("Guest lab", [])
+    controller.wlan("Private IoT", [bystander], policy="allow")
     now = datetime.now(UTC)
     async with session_scope() as session:
         password = hash_password("browser-fixture-only")
@@ -59,7 +80,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     last_seen_at=now - timedelta(hours=2),
                     is_online=False,
                     connection_type="wired",
-                    status="blocked",
+                    status="known",
+                    controller_blocked=True,
+                    allowed_ssids=["Workshop / IoT"],
                     kind="personal",
                 ),
                 Device(
@@ -104,7 +127,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             ]
         )
     try:
-        yield
+        with patch.object(UnifiClient, "__aenter__", controller_entry):
+            yield
     finally:
         await get_engine().dispose()
 
@@ -113,4 +137,14 @@ if __name__ == "__main__":
     with TemporaryDirectory(prefix="netwatch-ui-test-") as directory:
         boot = BootSettings(_env_file=None, data_dir=Path(directory))  # type: ignore[call-arg]
         app = create_app(settings=Settings(boot=boot), lifespan=lifespan)
+
+        @app.post("/fixture/controller/{mode}")
+        async def configure_fixture(mode: str) -> dict[str, object]:
+            controller.reject = "wlan" if mode == "reject-wlan" else None
+            return {
+                "users": controller.users,
+                "wlans": controller.wlans,
+                "commands": controller.commands,
+            }
+
         uvicorn.run(app, host="127.0.0.1", port=18099)

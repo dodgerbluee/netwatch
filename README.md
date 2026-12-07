@@ -110,12 +110,20 @@ When a device connects, the engine walks this decision tree:
 2. **Unapproved** — notify; block if the SSID policy has `auto_block_unknown`
 3. **Known, wrong SSID** — notify (the device isn't in its `allowed_ssids`
    and the SSID policy doesn't implicitly match its kind/owner)
-4. **Blocked, re-associated** — re-issue the block
+4. **Already blocked in UniFi** — keep approval status and observe the existing block
 5. **Otherwise** — allow silently
 
-Approved devices can also be restricted to specific SSIDs. If a device
-connects to an SSID not in its allowed list, it gets flagged but not
-blocked (wrong-SSID is a warning, not a hard enforcement).
+Approved devices can also be restricted to specific SSIDs. A wrong-SSID
+event defaults to a warning. If the network has **Block devices on the wrong
+network** enabled and enforcement is on, Netwatch denies the MAC on that WLAN.
+
+Device approval and UniFi global block state are shown separately. Use
+**Unblock device** or **Restore UniFi access** on a device to reconcile the
+target MAC's WLAN deny entries and verify that UniFi cleared its global block.
+Entries for other MACs and controller allow-lists are preserved. UniFi does
+not record who added a deny entry, so restoring access can remove a manually
+added deny for that MAC on a network Netwatch considers permitted. Use
+Netwatch's per-network deny control to keep an explicit restriction.
 
 ## Home Assistant integration
 

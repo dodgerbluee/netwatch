@@ -104,6 +104,8 @@ class Device(Base):
     status: Mapped[DeviceStatus] = mapped_column(
         String(32), default=DeviceStatus.UNAPPROVED, index=True
     )
+    controller_blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    denied_ssids: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
     # JSON list of SSID strings the device is allowed on.
     allowed_ssids: Mapped[list[str]] = mapped_column(JSON, default=list)
     notes: Mapped[str] = mapped_column(Text, default="")
