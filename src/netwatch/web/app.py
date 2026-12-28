@@ -15,9 +15,11 @@ Mounted endpoints:
 
 from __future__ import annotations
 
+import hmac
 import tempfile
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from html import escape
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
@@ -562,7 +564,7 @@ def _register_routes(app: FastAPI) -> None:
         except Exception as exc:  # noqa: BLE001
             log.warning("ui.sync.failed", error=repr(exc))
             return HTMLResponse(
-                f'<span class="text-rose-300 text-xs">sync failed: {exc}</span>'
+                f'<span class="text-rose-300 text-xs">sync failed: {escape(str(exc))}</span>'
             )
         parts = []
         if r.aliases_updated:
@@ -581,8 +583,10 @@ def _register_routes(app: FastAPI) -> None:
     # ----- Export / Import ----------------------------------------------
 
     @app.get("/export", response_class=FileResponse)
-    async def export_db() -> FileResponse:
+    async def export_db(request: Request) -> FileResponse:
         """Stream a consistent SQLite snapshot to the browser."""
+
+        _require_admin(request)
 
         from netwatch.db.backup import export_snapshot
 
@@ -619,6 +623,7 @@ def _register_routes(app: FastAPI) -> None:
 
         from netwatch.db.backup import restore_snapshot
 
+        _require_admin(request)
         if confirm != "REPLACE":
             return HTMLResponse(
                 '<span class="text-amber-300 text-xs">'
@@ -637,13 +642,13 @@ def _register_routes(app: FastAPI) -> None:
         except ValueError as exc:
             log.warning("ui.import.rejected", error=str(exc))
             return HTMLResponse(
-                f'<span class="text-rose-300 text-xs">rejected: {exc}</span>',
+                f'<span class="text-rose-300 text-xs">rejected: {escape(str(exc))}</span>',
                 status_code=400,
             )
         except Exception as exc:  # noqa: BLE001
             log.warning("ui.import.failed", error=repr(exc))
             return HTMLResponse(
-                f'<span class="text-rose-300 text-xs">import failed: {exc}</span>',
+                f'<span class="text-rose-300 text-xs">import failed: {escape(str(exc))}</span>',
                 status_code=500,
             )
         finally:
@@ -669,11 +674,16 @@ def _register_routes(app: FastAPI) -> None:
 
         general_cfg = await get_config("general")
         stored_key = general_cfg.get("api_key", "")
-        if not stored_key or key != stored_key:
+        # Prefer the header: query strings end up in proxy logs and history.
+        supplied = request.headers.get("X-API-Key") or key
+        if not stored_key or not hmac.compare_digest(supplied.encode(), stored_key.encode()):
             raise HTTPException(401, "invalid or missing API key")
 
         mac_filter = normalize_mac(request.query_params.get("mac", ""))
-        limit = min(int(request.query_params.get("limit", "100")), 500)
+        try:
+            limit = max(1, min(int(request.query_params.get("limit", "100")), 500))
+        except ValueError as exc:
+            raise HTTPException(400, "limit must be a number") from exc
 
         async with session_scope() as session:
             from sqlalchemy import select
@@ -720,6 +730,9 @@ def _register_routes(app: FastAPI) -> None:
                     "kind": d.kind,
                     "owner": d.owner,
                     "allowed_ssids": d.allowed_ssids,
+                    "denied_ssids": d.denied_ssids,
+                    "controller_blocked": d.controller_blocked,
+                    "remembered": d.remembered,
                     "connection_type": d.connection_type,
                     "is_online": d.is_online,
                     "last_ssid": d.last_ssid,
@@ -882,6 +895,12 @@ def _matches_device_filters(
     if online == "offline" and device.is_online:
         return False
     return True
+
+
+def _require_admin(request: Request) -> None:
+    """The database holds credentials, password hashes and live sessions."""
+    if not request.state.user.is_admin:
+        raise HTTPException(403, "Administrator access required")
 
 
 async def _change_access(request: Request, mac: str, action: str, **kwargs: Any) -> None:

@@ -89,6 +89,10 @@ def _add_missing_columns(conn: object) -> None:
         conn.execute(text(  # type: ignore[attr-defined]
             "ALTER TABLE devices ADD COLUMN denied_ssids JSON NOT NULL DEFAULT '[]'"
         ))
+    if "remembered" not in columns:
+        conn.execute(text(  # type: ignore[attr-defined]
+            "ALTER TABLE devices ADD COLUMN remembered BOOLEAN NOT NULL DEFAULT 0"
+        ))
     # Trust the deployed status over the stale is_blocked column left by the
     # reverted migration. Replaying this step is harmless after conversion.
     conn.execute(  # type: ignore[attr-defined]

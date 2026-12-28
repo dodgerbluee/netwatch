@@ -14,15 +14,24 @@
           @case ('/') {
             <div class="page-heading">
               <div><h1>Devices</h1><p>Monitor connections and review device access across your networks.</p></div>
-              <button class="button" type="button" (click)="load()" [disabled]="loading()">
-                <span class="icon refresh" aria-hidden="true"></span>{{ loading() ? 'Refreshing…' : 'Refresh' }}
-              </button>
+              <div class="inline">
+                <button type="button" (click)="verify()" [disabled]="busy()">Verify with UniFi</button>
+                <button class="button" type="button" (click)="load()" [disabled]="loading()">
+                  <span class="icon refresh" aria-hidden="true"></span>{{ loading() ? 'Refreshing…' : 'Refresh' }}
+                </button>
+              </div>
             </div>
+            @if (notice()) { <div class="feedback panel" role="status">{{ notice() }}</div> }
+            @if (mutationError()) {
+              <div class="feedback panel" role="alert">{{ mutationError() }}
+                @if (authLink()) { <a [href]="authLink()">Sign in</a> }
+              </div>
+            }
             <div class="stats" aria-label="Device overview">
               @for (stat of stats(); track stat.label) {
                 <button class="stat" type="button"
                   [attr.aria-pressed]="stat.field ? param(stat.field) === stat.value : !param('status') && !param('online') && !param('q') && !param('conn') && !param('owner')"
-                  (click)="stat.field ? setParam(stat.field, param(stat.field) === stat.value ? '' : stat.value) : clearFilters()">
+                  (click)="showOnly(stat.field, stat.value)">
                   <span class="stat-icon" [class]="'stat-icon ' + stat.tone"><span [class]="'icon ' + stat.icon" aria-hidden="true"></span></span>
                   <span class="stat-label">{{ stat.label }}</span><strong>{{ stat.count }}</strong>
                 </button>
@@ -32,7 +41,7 @@
             <section class="panel" aria-labelledby="device-list">
               <div class="panel-top"><div><h2 id="device-list">Device inventory</h2>
                 <p class="result-count" aria-live="polite">{{ filteredDevices().length }} of {{ devices().length }} devices</p></div>
-                @if (param('q') || param('status') || param('conn') || param('owner') || param('online')) {
+                @if (param('q') || param('status') || param('conn') || param('owner') || param('online') || param('remembered')) {
                   <button type="button" class="quiet" (click)="clearFilters()">Clear filters</button>
                 }
               </div>
@@ -47,21 +56,32 @@
                   @if (activeFilterCount()) { <span class="badge">{{ activeFilterCount() }}</span> }
                 </button>
                 <div id="device-filters" class="filter-options" [class.expanded]="filtersExpanded()">
-                <label>Status<select class="nw-select" [value]="param('status')" (change)="setParam('status', $any($event.target).value)">
-                  <option value="">All statuses</option>
+                <label>Status<select class="nw-select" (change)="setParam('status', $any($event.target).value)">
+                  <option value="" [selected]="!param('status')">All statuses</option>
                   @for (status of ['unapproved', 'known', 'flagged', 'blocked']; track status) {
-                    <option [value]="status">{{ statusLabels[status] }}</option>
+                    <option [value]="status" [selected]="param('status') === status">{{ statusLabels[status] }}</option>
                   }
                 </select></label>
-                <label>Presence<select class="nw-select" [value]="param('online')" (change)="setParam('online', $any($event.target).value)">
-                  <option value="">Any presence</option><option value="online">Online</option><option value="offline">Offline</option>
+                <label>Presence<select class="nw-select" (change)="setParam('online', $any($event.target).value)">
+                  <option value="" [selected]="!param('online')">Any presence</option>
+                  <option value="online" [selected]="param('online') === 'online'">Online</option>
+                  <option value="offline" [selected]="param('online') === 'offline'">Offline</option>
                 </select></label>
-                <label>Connection<select class="nw-select" [value]="param('conn')" (change)="setParam('conn', $any($event.target).value)">
-                  <option value="">Any connection</option><option value="wireless">Wi-Fi</option><option value="wired">Wired</option><option value="unknown">Unknown</option>
+                <label>Connection<select class="nw-select" (change)="setParam('conn', $any($event.target).value)">
+                  <option value="" [selected]="!param('conn')">Any connection</option>
+                  <option value="wireless" [selected]="param('conn') === 'wireless'">Wi-Fi</option>
+                  <option value="wired" [selected]="param('conn') === 'wired'">Wired</option>
+                  <option value="unknown" [selected]="param('conn') === 'unknown'">Unknown</option>
                 </select></label>
-                <label>Owner<select class="nw-select" [value]="param('owner')" (change)="setParam('owner', $any($event.target).value)">
-                  <option value="">All owners</option><option value="__none__">No owner</option>
+                <label>Owner<select class="nw-select" (change)="setParam('owner', $any($event.target).value)">
+                  <option value="" [selected]="!param('owner')">All owners</option>
+                  <option value="__none__" [selected]="param('owner') === '__none__'">No owner</option>
                   @for (owner of inventory()?.owners ?? []; track owner) { <option [value]="owner" [selected]="param('owner') === owner">{{ owner }}</option> }
+                </select></label>
+                <label>Remembered<select class="nw-select" (change)="setParam('remembered', $any($event.target).value)">
+                  <option value="" [selected]="!param('remembered')">Show all</option>
+                  <option value="hide" [selected]="param('remembered') === 'hide'">Hide remembered</option>
+                  <option value="only" [selected]="param('remembered') === 'only'">Only remembered</option>
                 </select></label>
                 </div>
               </div>
@@ -76,7 +96,8 @@
                           <span class="device-identity"><strong>{{ deviceName(device) }}</strong><small class="mono">{{ device.mac }}</small></span>
                         </a></td>
                         <td role="cell"><span [class]="'badge ' + device.status">{{ statusLabels[device.status] }}</span>
-                          @if (device.controller_blocked) { <span class="badge blocked">Blocked in UniFi</span> }</td>
+                          @if (device.controller_blocked) { <span class="badge blocked">Blocked in UniFi</span> }
+                          <ng-container [ngTemplateOutlet]="rememberButton" [ngTemplateOutletContext]="{ $implicit: device }" /></td>
                         <td role="cell"><span class="presence"><span class="dot" [class.online]="device.is_online"></span>{{ networkName(device) }}</span>
                           <small class="secondary">{{ device.is_online ? 'Online' : 'Offline' }}{{ device.owner ? ' · ' + device.owner : '' }}</small></td>
                         <td role="cell"><span class="when">{{ (device.last_seen_at | date:'MMM d, y') || 'No sighting' }}</span>
@@ -197,6 +218,7 @@
                       </form>
                     <datalist id="owners">@for (owner of inventory()?.owners ?? []; track owner) { <option [value]="owner"></option> }</datalist>
                     <div class="management-actions">
+                      <button type="button" [disabled]="busy()" (click)="remember([device], !device.remembered)">{{ device.remembered ? 'Forget device' : 'Remember device' }}</button>
                       @if (!device.controller_blocked && device.status === 'known') {
                         <button type="button" [disabled]="busy()" (click)="deviceAction(dialog, 'unblock')">Restore UniFi access</button>
                       }
@@ -212,7 +234,23 @@
 
           @case ('/networks') {
             <div class="page-heading"><div><h1>Networks</h1><p>See what’s connected and which approved devices can return.</p></div>
-              <a class="button" href="/policies">Manage policies</a></div>
+              <div class="inline">
+                <button class="button" type="button" (click)="load()" [disabled]="loading()">
+                  <span class="icon refresh" aria-hidden="true"></span>{{ loading() ? 'Refreshing…' : 'Refresh' }}
+                </button>
+                <a class="button" href="/policies">Manage policies</a>
+              </div></div>
+            @if (notice()) { <div class="feedback panel" role="status">{{ notice() }}</div> }
+            @if (mutationError()) {
+              <div class="feedback panel" role="alert">{{ mutationError() }}
+                @if (authLink()) { <a [href]="authLink()">Sign in</a> }
+              </div>
+            }
+            <div class="network-filter"><label>Remembered<select class="nw-select" (change)="setParam('remembered', $any($event.target).value)">
+                  <option value="" [selected]="!param('remembered')">Show all</option>
+                  <option value="hide" [selected]="param('remembered') === 'hide'">Hide remembered</option>
+                  <option value="only" [selected]="param('remembered') === 'only'">Only remembered</option>
+                </select></label></div>
             <div class="network-grid">
               @for (network of networks(); track network.policy.id) {
                 <details class="panel network-card">
@@ -221,16 +259,30 @@
                     <span class="badge" [class.known]="network.online.length">{{ network.online.length }} online</span>
                   </summary>
                   <div class="network-body">
+                  @if (unremembered(network.online).length; as count) {
+                    <button type="button" class="quiet" [disabled]="busy()" (click)="remember(unremembered(network.online), true)">Remember all online ({{ count }})</button>
+                  }
                   @for (device of network.online; track device.mac) {
-                    <a class="item item-link" [href]="deviceUrl(device.mac)"><strong>{{ deviceName(device) }}</strong><span class="mono">{{ device.last_ip || device.mac }}</span></a>
+                    <ng-container [ngTemplateOutlet]="networkDevice" [ngTemplateOutletContext]="{ $implicit: device, detail: device.last_ip || device.mac }" />
                   } @empty { <p class="muted">No devices online on this network.</p> }
                   @if (network.offline.length) {
                     <details class="disclosure"><summary>{{ network.offline.length }} approved offline</summary>
                       @for (device of network.offline; track device.mac) {
-                        <a class="item item-link" [href]="deviceUrl(device.mac)"><strong>{{ deviceName(device) }}</strong><span class="mono">{{ device.mac }}</span></a>
+                        <ng-container [ngTemplateOutlet]="networkDevice" [ngTemplateOutletContext]="{ $implicit: device, detail: device.mac }" />
                       }
                     </details>
                   }
+                  </div>
+                </details>
+              }
+              @if (otherOnline().length) {
+                <details class="panel network-card">
+                  <summary><span><span class="network-name">Other networks</span><small>Online, but on a network without a policy</small></span>
+                    <span class="badge known">{{ otherOnline().length }} online</span></summary>
+                  <div class="network-body">
+                    @for (device of otherOnline(); track device.mac) {
+                      <ng-container [ngTemplateOutlet]="networkDevice" [ngTemplateOutletContext]="{ $implicit: device, detail: networkName(device) }" />
+                    }
                   </div>
                 </details>
               }
@@ -238,7 +290,7 @@
                 <summary><span class="network-name">Wired</span><span class="badge">{{ wired().length }} {{ wired().length === 1 ? 'device' : 'devices' }}</span></summary>
                 <div class="network-body">
                   @for (device of wired(); track device.mac) {
-                    <a class="item item-link" [href]="deviceUrl(device.mac)"><strong>{{ deviceName(device) }}</strong><span>{{ device.is_online ? 'Online' : 'Offline' }}</span></a>
+                    <ng-container [ngTemplateOutlet]="networkDevice" [ngTemplateOutletContext]="{ $implicit: device, detail: device.is_online ? 'Online' : 'Offline' }" />
                   } @empty { <p class="muted">No wired devices recorded.</p> }
                 </div>
               </details>
@@ -300,11 +352,11 @@
               @if (param('q') || param('event') || param('network')) { <button class="quiet" type="button" (click)="clearFilters()">Clear filters</button> }</div>
               <div class="filters">
                 <label>Search events<input type="search" [value]="param('q')" placeholder="Device name or MAC" (input)="setParam('q', $any($event.target).value, true)"></label>
-                <label>Event<select class="nw-select" [value]="param('event')" (change)="setParam('event', $any($event.target).value)">
-                  <option value="">All events</option>@for (kind of mqttKinds(); track kind) { <option [value]="kind" [selected]="param('event') === kind">{{ kind.replace('_', ' ') | titlecase }}</option> }
+                <label>Event<select class="nw-select" (change)="setParam('event', $any($event.target).value)">
+                  <option value="" [selected]="!param('event')">All events</option>@for (kind of mqttKinds(); track kind) { <option [value]="kind" [selected]="param('event') === kind">{{ kind.replace('_', ' ') | titlecase }}</option> }
                 </select></label>
-                <label>Network<select class="nw-select" [value]="param('network')" (change)="setParam('network', $any($event.target).value)">
-                  <option value="">All networks</option>@for (network of mqttNetworks(); track network) { <option [value]="network" [selected]="param('network') === network">{{ network }}</option> }
+                <label>Network<select class="nw-select" (change)="setParam('network', $any($event.target).value)">
+                  <option value="" [selected]="!param('network')">All networks</option>@for (network of mqttNetworks(); track network) { <option [value]="network" [selected]="param('network') === network">{{ network }}</option> }
                 </select></label>
               </div>
               @for (action of filteredActions(); track action.id) {
@@ -325,6 +377,20 @@
       }
   </main>
 </nw-shell>
+
+<ng-template #rememberButton let-device>
+  <button type="button" class="remember" [disabled]="busy()" [attr.aria-pressed]="device.remembered"
+    [attr.aria-label]="'Remember ' + deviceName(device)" (click)="remember([device], !device.remembered)">
+    {{ device.remembered ? '✓ Remembered' : 'Remember' }}
+  </button>
+</ng-template>
+
+<ng-template #networkDevice let-device let-detail="detail">
+  <div class="item">
+    <a class="item-link" [href]="deviceUrl(device.mac)"><strong>{{ deviceName(device) }}</strong><span class="mono">{{ detail }}</span></a>
+    <ng-container [ngTemplateOutlet]="rememberButton" [ngTemplateOutletContext]="{ $implicit: device }" />
+  </div>
+</ng-template>
 
 <dialog #dialog aria-labelledby="confirm-title" (close)="confirm.set(null)">
   @if (confirm(); as choice) {

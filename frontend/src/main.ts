@@ -1,5 +1,5 @@
 import { Component, CUSTOM_ELEMENTS_SCHEMA, computed, signal } from '@angular/core';
-import { DatePipe, TitleCasePipe } from '@angular/common';
+import { DatePipe, NgTemplateOutlet, TitleCasePipe } from '@angular/common';
 import { bootstrapApplication } from '@angular/platform-browser';
 
 interface Device {
@@ -11,6 +11,7 @@ interface Device {
   kind: string;
   status: string;
   controller_blocked: boolean;
+  remembered: boolean;
   is_online: boolean;
   connection_type: string;
   last_ssid: string;
@@ -77,6 +78,12 @@ interface Mutation {
   controller_ok: boolean | null;
 }
 
+interface Verification {
+  blocked: number;
+  corrected: number;
+  blocked_but_active: string[];
+}
+
 interface Confirmation {
   title: string;
   description: string;
@@ -86,7 +93,7 @@ interface Confirmation {
 
 @Component({
   selector: 'nw-app',
-  imports: [DatePipe, TitleCasePipe],
+  imports: [DatePipe, NgTemplateOutlet, TitleCasePipe],
   schemas: [CUSTOM_ELEMENTS_SCHEMA],
   templateUrl: './app.html',
 })
@@ -116,8 +123,14 @@ class App {
   };
   readonly devices = computed(() => this.inventory()?.devices ?? []);
   readonly names = computed(() => new Map(this.devices().map(device => [device.mac, this.deviceName(device)])));
+  // The remembered filter narrows everything on the page, counts included.
+  readonly scopedDevices = computed(() => {
+    const remembered = this.param('remembered');
+    if (!remembered) return this.devices();
+    return this.devices().filter(d => d.remembered === (remembered === 'only'));
+  });
   readonly stats = computed(() => {
-    const devices = this.devices();
+    const devices = this.scopedDevices();
     return [
       { label: 'Total devices', count: devices.length, field: '', value: '', icon: 'devices', tone: 'accent' },
       { label: 'Online now', count: devices.filter(d => d.is_online).length, field: 'online', value: 'online', icon: 'activity', tone: 'good' },
@@ -131,7 +144,7 @@ class App {
     const presence = this.param('online');
     const connection = this.param('conn');
     const owner = this.param('owner');
-    return this.devices().filter(d =>
+    return this.scopedDevices().filter(d =>
       (!query || [d.name, d.hostname, d.mac, d.last_ip, d.last_ssid, d.owner].some(v => v.toLowerCase().includes(query))) &&
       (!status || (status === 'blocked' ? d.controller_blocked : status === d.status)) &&
       (!presence || (presence === 'online') === d.is_online) &&
@@ -143,17 +156,23 @@ class App {
   readonly pageLimit = signal(50);
   readonly filtersExpanded = signal(false);
   readonly activeFilterCount = computed(() =>
-    ['status', 'online', 'conn', 'owner'].filter(key => this.param(key)).length
+    ['status', 'online', 'conn', 'owner', 'remembered'].filter(key => this.param(key)).length
   );
   readonly networks = computed(() => {
-    const devices = this.devices();
+    const devices = this.scopedDevices();
     return (this.inventory()?.policies ?? []).map(policy => ({
       policy,
       online: devices.filter(d => d.is_online && d.last_ssid === policy.ssid),
       offline: devices.filter(d => !d.is_online && d.status === 'known' && d.allowed_ssids?.includes(policy.ssid)),
     }));
   });
-  readonly wired = computed(() => this.devices().filter(d => d.connection_type === 'wired'));
+  readonly wired = computed(() => this.scopedDevices().filter(d => d.connection_type === 'wired'));
+  // Online devices no card above would show: SSIDs without a policy, or not reported.
+  readonly otherOnline = computed(() => {
+    const ssids = new Set((this.inventory()?.policies ?? []).map(policy => policy.ssid));
+    return this.scopedDevices().filter(d =>
+      d.is_online && d.connection_type !== 'wired' && !ssids.has(d.last_ssid));
+  });
   readonly mqttKinds = computed(() => [...new Set(this.actions().map(a => a.kind))].sort());
   readonly mqttNetworks = computed(() => [...new Set(this.actions().map(a => a.ssid).filter(Boolean))].sort());
   readonly filteredActions = computed(() => {
@@ -192,6 +211,20 @@ class App {
     this.pageLimit.set(50);
   }
 
+  // Stat cards are views, not extra conditions: picking one replaces the other
+  // filters. Only the remembered filter, which the counts reflect, carries over.
+  showOnly(field: string, value: string): void {
+    const params = new URLSearchParams();
+    if (this.param('remembered')) params.set('remembered', this.param('remembered'));
+    if (field && this.param(field) !== value) params.set(field, value);
+    const query = params.toString();
+    const url = location.pathname + (query ? '?' + query : '');
+    if (url === location.pathname + location.search) return;
+    history.pushState(null, '', url);
+    this.filters.set(params);
+    this.pageLimit.set(50);
+  }
+
   clearFilters(): void {
     if (!location.search) return;
     history.pushState(null, '', location.pathname);
@@ -215,7 +248,7 @@ class App {
   }
 
   async request<T>(url: string, options?: RequestInit): Promise<T> {
-    const response = await fetch(url, { ...options, headers: { Accept: 'application/json' } });
+    const response = await fetch(url, { ...options, headers: { ...options?.headers, Accept: 'application/json' } });
     const isJson = response.headers.get('content-type')?.includes('application/json');
     options?.signal?.throwIfAborted();
     if (response.status === 401 || response.redirected) {
@@ -266,6 +299,51 @@ class App {
       }
     } finally {
       if (!controller.signal.aborted) this.loading.set(false);
+    }
+  }
+
+  unremembered(devices: Device[]): Device[] {
+    return devices.filter(device => !device.remembered);
+  }
+
+  async remember(devices: Device[], remembered: boolean): Promise<void> {
+    if (!devices.length || this.busy()) return;
+    this.busy.set(true);
+    this.mutationError.set('');
+    const macs = devices.map(device => device.mac);
+    try {
+      await this.request('/api/ui/remember', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ macs, remembered }),
+      });
+      const changed = new Set(macs);
+      const apply = (device: Device) => changed.has(device.mac) ? { ...device, remembered } : device;
+      this.inventory.update(value => value && { ...value, devices: value.devices.map(apply) });
+      this.detail.update(value => value && { ...value, device: apply(value.device) });
+    } catch (error) {
+      this.mutationError.set(error instanceof Error ? error.message : 'Unable to update devices.');
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  async verify(): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(true);
+    this.notice.set('');
+    this.mutationError.set('');
+    try {
+      const result = await this.request<Verification>('/api/ui/verify', { method: 'POST' });
+      await this.load();
+      const active = result.blocked_but_active.map(mac => this.names().get(mac) || mac);
+      this.notice.set(
+        `UniFi reports ${result.blocked} blocked ${result.blocked === 1 ? 'device' : 'devices'}. ` +
+        (result.corrected ? `Corrected ${result.corrected} out-of-date here.` : 'Netwatch already matched.') +
+        (active.length ? ` Still connected despite the block: ${active.join(', ')}.` : ''));
+    } catch (error) {
+      this.mutationError.set(error instanceof Error ? error.message : 'Unable to verify with UniFi.');
+    } finally {
+      this.busy.set(false);
     }
   }
 

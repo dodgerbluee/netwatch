@@ -26,6 +26,18 @@ from netwatch.db.models import User
 from netwatch.db.session import session_scope
 
 
+def safe_next(url: str) -> str:
+    """Only allow same-site paths as post-login destinations."""
+    if (
+        not url.startswith("/")
+        or url.startswith("//")
+        or "\\" in url
+        or any(ord(char) < 32 for char in url)
+    ):
+        return "/"
+    return url
+
+
 def _is_htmx(request: Request) -> bool:
     return request.headers.get("HX-Request", "").lower() == "true"
 

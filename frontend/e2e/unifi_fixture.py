@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 class Controller:
     def __init__(self) -> None:
+        self.active: list[dict[str, Any]] = []
         self.users: dict[str, dict[str, Any]] = {}
         self.wlans: dict[str, dict[str, Any]] = {}
         self.commands: list[dict[str, Any]] = []
@@ -47,7 +48,7 @@ class Controller:
         elif path.endswith("/rest/wlanconf"):
             data = list(self.wlans.values())
         elif path.endswith("/stat/sta"):
-            pass
+            data = self.active
         elif request.method == "PUT" and "/rest/wlanconf/" in path:
             payload = json.loads(request.content)
             wlan_id = path.rsplit("/", 1)[1]

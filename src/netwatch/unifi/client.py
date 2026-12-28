@@ -14,24 +14,22 @@ re-authenticates on 401.
 from __future__ import annotations
 
 import asyncio
+import json
 import ssl
 from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
 import websockets
-from tenacity import (
-    AsyncRetrying,
-    retry_if_exception_type,
-    stop_never,
-    wait_exponential,
-)
 
 from netwatch.config import UniFiConfig
 from netwatch.logging import get_logger
 from netwatch.mac import normalize_mac
 
 log = get_logger(__name__)
+
+WS_BACKOFF_INITIAL = 2.0
+WS_BACKOFF_MAX = 60.0
 
 
 class UnifiAuthError(RuntimeError):
@@ -263,31 +261,23 @@ class UnifiClient:
         else:
             ssl_ctx = ssl._create_unverified_context()  # noqa: S323  self-signed UDM
 
-        # Cookies set by /api/auth/login are stored on the httpx client; we
-        # need them for the WS handshake. UniFi sends them as cookies on the
-        # same host, so we serialize the jar.
-        cookies = "; ".join(
-            f"{c.name}={c.value}" for c in self._client.cookies.jar
-        )
         ws_url = (
             self._settings.host.replace("https://", "wss://").replace("http://", "ws://")
             + f"/proxy/network/wss/s/{self._settings.site}/events"
         )
-        headers = {"Cookie": cookies}
-        if self._csrf:
-            headers["X-CSRF-Token"] = self._csrf
-
-        async for attempt in AsyncRetrying(
-            wait=wait_exponential(multiplier=1, min=2, max=60),
-            stop=stop_never,
-            retry=retry_if_exception_type(Exception),
-            reraise=True,
-        ):
-            with attempt:
+        backoff = WS_BACKOFF_INITIAL
+        needs_login = False
+        while True:
+            try:
+                if needs_login:
+                    # The session cookie may have expired since the last
+                    # handshake; reusing it would fail on every retry.
+                    await self._login()
+                    needs_login = False
                 log.info("unifi.ws.connecting", url=ws_url)
                 async with websockets.connect(
                     ws_url,
-                    extra_headers=headers,
+                    extra_headers=self._ws_headers(),
                     ssl=ssl_ctx if ws_url.startswith("wss://") else None,
                     ping_interval=25,
                     ping_timeout=20,
@@ -295,20 +285,27 @@ class UnifiClient:
                 ) as ws:
                     log.info("unifi.ws.connected")
                     async for raw in ws:
-                        try:
-                            import json
+                        backoff = WS_BACKOFF_INITIAL
+                        for item in _event_items(raw):
+                            yield item
+                # Iteration simply ends when the controller closes cleanly
+                # (e.g. a restart). That is still a disconnect.
+                log.warning("unifi.ws.closed", retry_in=backoff)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("unifi.ws.failed", error=repr(exc), retry_in=backoff)
+            needs_login = True
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, WS_BACKOFF_MAX)
 
-                            msg: Any = json.loads(raw)
-                        except Exception:  # noqa: BLE001
-                            continue
-                        # UniFi multiplexes various streams; the relevant
-                        # ones are wrapped like {"meta": {...}, "data": [...]}.
-                        if isinstance(msg, dict) and "data" in msg:
-                            for item in msg.get("data") or []:
-                                if isinstance(item, dict):
-                                    yield item
-                        elif isinstance(msg, dict):
-                            yield msg
+    def _ws_headers(self) -> dict[str, str]:
+        """The WS handshake needs the cookies httpx got from the login call."""
+        assert self._client is not None
+        headers = {
+            "Cookie": "; ".join(f"{c.name}={c.value}" for c in self._client.cookies.jar)
+        }
+        if self._csrf:
+            headers["X-CSRF-Token"] = self._csrf
+        return headers
 
     # ----- internals -----------------------------------------------------
 
@@ -362,6 +359,20 @@ class UnifiClient:
         if not isinstance(payload, dict) or not isinstance(meta, dict) or meta.get("rc") != "ok":
             raise RuntimeError("UniFi did not acknowledge the request")
         return payload
+
+
+def _event_items(raw: str | bytes) -> list[dict[str, Any]]:
+    """Unwrap one WS frame; events arrive as {"meta": {...}, "data": [...]}."""
+    try:
+        msg: Any = json.loads(raw)
+    except ValueError:
+        return []
+    if not isinstance(msg, dict):
+        return []
+    if "data" not in msg:
+        return [msg]
+    data = msg["data"]
+    return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
 
 
 def observed_block_states(users: list[dict[str, Any]]) -> dict[str, bool]:
