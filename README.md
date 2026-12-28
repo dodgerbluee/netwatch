@@ -47,8 +47,9 @@ allow, notify, or block (via UniFi's REST API). All decisions are published
 to MQTT so Home Assistant can trigger notifications and expose actionable
 buttons.
 
-A periodic reconciler polls the UniFi active client list every 60 seconds
-to catch any events missed during WebSocket reconnects.
+A periodic reconciler polls UniFi every 60 seconds. It picks up devices whose
+connect events were missed (and applies policy to them), marks missing Wi-Fi
+clients offline, and refreshes which devices UniFi reports as blocked.
 
 ## Features
 
@@ -63,6 +64,8 @@ to catch any events missed during WebSocket reconnects.
 - **Web UI** — Angular device inventory, networks, policies, and activity,
   with responsive layouts and system, light, and dark appearances. Settings,
   sign-in, and first-run setup use the same appearance preference.
+- **Remembered devices** — mark the devices you recognize, then hide them (or
+  show only them) on the Devices and Networks pages. This never affects policy.
 - **Authentication** — local username/password or SSO via OIDC (Authentik,
   generic OIDC providers) with PKCE
 - **DB backup/restore** — export a consistent SQLite snapshot or import one

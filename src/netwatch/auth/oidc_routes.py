@@ -16,6 +16,7 @@ Admin (require is_admin):
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from html import escape
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
@@ -23,7 +24,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import delete, select
 
-from netwatch.auth.deps import current_user
+from netwatch.auth.deps import current_user, safe_next
 from netwatch.auth.oidc import registry as oidc_registry
 from netwatch.auth.oidc.discovery import fetch_discovery, invalidate_cache
 from netwatch.auth.oidc.providers import OIDCError
@@ -95,7 +96,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
                     code_verifier=auth_start.code_verifier,
                     nonce=auth_start.nonce,
                     redirect_uri=redirect_uri,
-                    next_url=next or "/",
+                    next_url=safe_next(next),
                 )
             )
 
@@ -292,13 +293,13 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             disc = await fetch_discovery(issuer_url.strip())
         except Exception as exc:  # noqa: BLE001
             return HTMLResponse(
-                f'<span class="text-rose-300 text-xs">discovery failed: {exc}</span>'
+                f'<span class="text-rose-300 text-xs">discovery failed: {escape(str(exc))}</span>'
             )
         finally:
             invalidate_cache(issuer_url.strip())
         return HTMLResponse(
             '<span class="text-emerald-300 text-xs">'
-            f'OK · issuer={disc.issuer}</span>'
+            f'OK · issuer={escape(disc.issuer)}</span>'
         )
 
     # ----- admin: create provider --------------------------------------

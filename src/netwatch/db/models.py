@@ -106,6 +106,8 @@ class Device(Base):
     )
     controller_blocked: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     denied_ssids: Mapped[list[str]] = mapped_column(JSON, default=list, server_default="[]")
+    # Operator's "I recognize this" mark. Display-only: never affects policy.
+    remembered: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
     # JSON list of SSID strings the device is allowed on.
     allowed_ssids: Mapped[list[str]] = mapped_column(JSON, default=list)
     notes: Mapped[str] = mapped_column(Text, default="")

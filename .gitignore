@@ -6,6 +6,7 @@ data/
 *.sqlite
 *.sqlite-*
 secrets.env
+.creds
 .env
 .env.*
 !.env.example

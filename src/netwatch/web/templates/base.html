@@ -62,10 +62,12 @@
   </main>
 
   <div id="modal-root"></div>
+  {% if request.state.user and request.state.user.is_admin %}
   <section class="bridge-storage" aria-label="Database snapshots">
     <a href="/export">Export database</a>
     <button type="button" onclick="document.getElementById('import-modal').showModal()">Import database</button>
   </section>
+  {% endif %}
 
     </div>
   </nw-shell>

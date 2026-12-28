@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from netwatch.db.models import Action, Device
@@ -17,11 +18,14 @@ from netwatch.db.repository import (
     recent_sightings,
 )
 from netwatch.db.session import session_scope
+from netwatch.logging import get_logger
 from netwatch.mac import normalize_mac
+
+log = get_logger(__name__)
 
 DEVICE_FIELDS = (
     "mac name hostname oui kind owner status allowed_ssids denied_ssids notes last_ssid last_ip "
-    "last_ap_mac last_seen_at first_seen_at connection_type is_online controller_blocked"
+    "last_ap_mac last_seen_at first_seen_at connection_type is_online controller_blocked remembered"
 )
 POLICY_FIELDS = (
     "id ssid internal_name vlan allow_kinds allow_owners auto_block_unknown "
@@ -29,6 +33,11 @@ POLICY_FIELDS = (
 )
 SIGHTING_FIELDS = "id mac event ssid ip ap_mac rssi observed_at"
 ACTION_FIELDS = "id mac ssid kind result reason context created_at"
+
+
+class RememberRequest(BaseModel):
+    macs: list[str] = Field(min_length=1, max_length=500)
+    remembered: bool
 
 
 def fields(row: Any, columns: str) -> dict[str, Any]:
@@ -69,6 +78,36 @@ def register_frontend(app: FastAPI, index: Path) -> None:
             "owners": owners,
             "user": user.display_name or user.username,
             "enforcement": app.state.settings.enforcement_enabled,
+        }
+
+    @app.post("/api/ui/remember")
+    async def remember(body: RememberRequest) -> dict[str, int]:
+        macs = {normalize_mac(mac) for mac in body.macs}
+        async with session_scope() as session:
+            devices = (await session.scalars(select(Device).where(Device.mac.in_(macs)))).all()
+            for device in devices:
+                device.remembered = body.remembered
+        if not devices:
+            raise HTTPException(404, "Device not found")
+        return {"updated": len(devices)}
+
+    @app.post("/api/ui/verify")
+    async def verify_with_controller() -> dict[str, Any]:
+        """Re-read presence and block state from UniFi right now."""
+        from netwatch.unifi.alias_sync import full_sync
+
+        settings = app.state.settings
+        if not settings.unifi.configured:
+            raise HTTPException(400, "UniFi is not configured.")
+        try:
+            result = await full_sync(settings)
+        except Exception as exc:
+            log.warning("ui.verify.failed", error=repr(exc))
+            raise HTTPException(502, "UniFi could not be reached. Nothing was verified.") from exc
+        return {
+            "blocked": result.blocked_total,
+            "corrected": result.blocked_synced,
+            "blocked_but_active": result.blocked_but_active,
         }
 
     @app.get("/api/ui/device/{mac}")

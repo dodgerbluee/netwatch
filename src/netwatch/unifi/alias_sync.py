@@ -8,7 +8,8 @@ Pulls client data from UniFi and applies it to netwatch's Device rows:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 
 from sqlalchemy import select
 
@@ -32,6 +33,23 @@ class SyncResult:
     online_marked: int = 0
     offline_marked: int = 0
     blocked_synced: int = 0
+    blocked_total: int = 0
+    # Blocked in UniFi yet still in its active client list: the block isn't working.
+    blocked_but_active: list[str] = field(default_factory=list)
+
+
+def apply_block_states(devices: Iterable[Device], states: dict[str, bool]) -> int:
+    """Copy UniFi's global block flags onto device rows. Returns the change count.
+
+    MACs UniFi doesn't list keep their last confirmed state.
+    """
+    changed = 0
+    for device in devices:
+        blocked = states.get(device.mac)
+        if blocked is not None and device.controller_blocked != blocked:
+            device.controller_blocked = blocked
+            changed += 1
+    return changed
 
 
 async def sync_unifi_aliases(settings: Settings) -> SyncResult:
@@ -56,7 +74,11 @@ async def _full_sync(settings: Settings) -> SyncResult:
     blocked_macs = {mac for mac, blocked in block_states.items() if blocked}
     log.debug("unifi.sync.blocked_from_unifi", count=len(blocked_macs), macs=list(blocked_macs)[:10])
 
-    result = SyncResult(fetched=len(known_clients))
+    result = SyncResult(
+        fetched=len(known_clients),
+        blocked_total=len(blocked_macs),
+        blocked_but_active=sorted(blocked_macs & active_macs),
+    )
 
     async with session_scope() as session:
         # 1. Sync aliases
@@ -79,6 +101,10 @@ async def _full_sync(settings: Settings) -> SyncResult:
         # 2. Sync online/offline status
         all_devices = (await session.execute(select(Device))).scalars().all()
         for device in all_devices:
+            # An empty list is more likely a restarting controller than an
+            # empty network; the reconciler decides after repeated polls.
+            if not active_clients:
+                break
             is_active = device.mac in active_macs
             # active_macs only ever holds UniFi *wireless* associations, so a
             # wired device is always absent from it. Marking those offline
@@ -95,11 +121,7 @@ async def _full_sync(settings: Settings) -> SyncResult:
 
         # Observe the controller without replaying stale local blocks.
         existing_macs = {d.mac for d in all_devices}
-        for device in all_devices:
-            blocked = block_states.get(device.mac)
-            if blocked is not None and device.controller_blocked != blocked:
-                device.controller_blocked = blocked
-                result.blocked_synced += 1
+        result.blocked_synced += apply_block_states(all_devices, block_states)
 
         # Create device rows for blocked clients not yet in DB
         known_by_mac = {normalize_mac(u.get("mac") or ""): u for u in known_clients}

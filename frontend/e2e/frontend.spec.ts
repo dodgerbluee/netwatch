@@ -242,3 +242,55 @@ test('network cards all start closed and expand independently', async ({ page },
   await expect(cards.first()).toBeVisible();
   await expect(page.locator('.network-card[open]')).toHaveCount(0);
 });
+
+test('stat cards replace other filters and selects follow the URL', async ({ page }) => {
+  await login(page, '/?status=unapproved&conn=wireless');
+  const status = page.getByRole('combobox', { name: 'Status', exact: true });
+  const presence = page.getByRole('combobox', { name: 'Presence', exact: true });
+  await expect(status).toHaveValue('unapproved');
+  await page.getByRole('button', { name: /Online now/ }).click();
+  await expect(page).toHaveURL(/\/\?online=online$/);
+  await expect(status).toHaveValue('');
+  await expect(presence).toHaveValue('online');
+  await page.getByRole('button', { name: /Needs review/ }).click();
+  await expect(page).toHaveURL(/\/\?status=unapproved$/);
+  await expect(presence).toHaveValue('');
+  await page.goBack();
+  await expect(status).toHaveValue('');
+  await expect(presence).toHaveValue('online');
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(presence).toHaveValue('');
+  await expect(page.getByText('4 of 4 devices')).toBeVisible();
+});
+
+test('remembered devices can be hidden or isolated on both pages', async ({ page }, testInfo) => {
+  await login(page);
+  const speakerLink = page.getByRole('link', { name: /Living room speaker/ });
+  await page.getByRole('button', { name: 'Remember Living room speaker' }).click();
+  await expect(page.getByRole('button', { name: 'Remember Living room speaker' })).toHaveAttribute('aria-pressed', 'true');
+  const filter = page.getByRole('combobox', { name: 'Remembered', exact: true });
+  await filter.selectOption('hide');
+  await expect(speakerLink).toHaveCount(0);
+  await expect(page.getByText('3 of 4 devices')).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('devices-hide-remembered.png'), fullPage: true });
+  await page.goto('/networks?remembered=hide');
+  await expect(filter).toHaveValue('hide');
+  const workshop = page.locator('.network-card').filter({ has: page.getByText('Workshop', { exact: true }) });
+  await expect(workshop.getByText('0 online')).toBeVisible();
+  await filter.selectOption('only');
+  await expect(workshop.getByText('1 online')).toBeVisible();
+  await filter.selectOption('');
+  const other = page.locator('.network-card').filter({ hasText: 'Other networks' });
+  await other.locator('summary').click();
+  await expect(other.getByRole('link', { name: /Guest tablet/ })).toBeVisible();
+  await workshop.locator('summary').first().click();
+  await page.screenshot({ path: testInfo.outputPath('networks-remember.png'), fullPage: true });
+  await workshop.getByRole('button', { name: 'Remember Living room speaker' }).click();
+  await expect(workshop.getByRole('button', { name: /Remember all online/ })).toBeVisible();
+});
+
+test('verify reports what UniFi says is blocked', async ({ page }) => {
+  await login(page);
+  await page.getByRole('button', { name: 'Verify with UniFi' }).click();
+  await expect(page.getByText(/UniFi reports \d+ blocked devices?\./)).toBeVisible();
+});

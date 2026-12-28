@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from html import escape
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
@@ -10,7 +11,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from netwatch.auth.deps import current_user, current_user_optional
+from netwatch.auth.deps import current_user, current_user_optional, safe_next
 from netwatch.auth.passwords import hash_password, needs_rehash, verify_password
 from netwatch.auth.sessions import (
     create_session,
@@ -98,8 +99,9 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
     ) -> HTMLResponse:
         if not await _has_users():
             return RedirectResponse("/setup", status_code=303)
+        next = safe_next(next)
         if user is not None:
-            return RedirectResponse(next or "/", status_code=303)
+            return RedirectResponse(next, status_code=303)
         return templates.TemplateResponse(
             request, "login.html", {"next": next, "error": error.replace("_", " ") if error else ""}
         )
@@ -115,6 +117,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         if not await _has_users():
             return RedirectResponse("/setup", status_code=303)
 
+        next = safe_next(next)
         uname = username.strip().lower()
         async with session_scope() as s:
             res = await s.execute(select(User).where(User.username == uname))
@@ -155,7 +158,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             token = session_row.token
             log.info("auth.login.ok", username=uname, remember=remember)
 
-        resp = RedirectResponse(next or "/", status_code=303)
+        resp = RedirectResponse(next, status_code=303)
         _set_session_cookie(resp, token, settings, remember=remember)
         return resp
 
@@ -234,7 +237,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             new_hash = hash_password(new_password)
         except ValueError as exc:
             return HTMLResponse(
-                f'<span class="text-rose-300 text-xs">{exc}</span>',
+                f'<span class="text-rose-300 text-xs">{escape(str(exc))}</span>',
                 status_code=400,
             )
         async with session_scope() as s:
@@ -269,7 +272,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             phash = hash_password(password)
         except ValueError as exc:
             return HTMLResponse(
-                f'<span class="text-rose-300 text-xs">{exc}</span>',
+                f'<span class="text-rose-300 text-xs">{escape(str(exc))}</span>',
                 status_code=400,
             )
         async with session_scope() as s:
@@ -289,7 +292,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
                 )
             )
         return HTMLResponse(
-            f'<span class="text-emerald-300 text-xs">User {uname} created.</span>'
+            f'<span class="text-emerald-300 text-xs">User {escape(uname)} created.</span>'
             '<script>setTimeout(() => location.reload(), 800)</script>'
         )
 
@@ -575,7 +578,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             )
         except Exception as exc:  # noqa: BLE001
             return HTMLResponse(
-                f'<span class="text-rose-300 text-xs">Failed: {exc}</span>'
+                f'<span class="text-rose-300 text-xs">Failed: {escape(str(exc))}</span>'
             )
 
     @router.post("/settings/config/mqtt/test", response_class=HTMLResponse)
@@ -606,7 +609,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             )
         except Exception as exc:  # noqa: BLE001
             return HTMLResponse(
-                f'<span class="text-rose-300 text-xs">Failed: {exc}</span>'
+                f'<span class="text-rose-300 text-xs">Failed: {escape(str(exc))}</span>'
             )
 
     return router
