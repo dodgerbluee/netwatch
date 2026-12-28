@@ -1,0 +1,98 @@
+name: Pre-Release (Dev)
+
+# Every push to main publishes ghcr.io/<repo>:X.Y.Z-dev and :dev, plus a GitHub
+# pre-release. :latest only moves via "Promote Dev to Production".
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Bump version, commit and tag
+        id: version
+        run: |
+          NEXT=$(python3 scripts/version.py next)
+          if [ -z "$NEXT" ]; then
+            echo "::notice::No new commits since the last dev release"
+            exit 0
+          fi
+          VERSION="$NEXT-dev"
+          python3 scripts/version.py set "$VERSION"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git commit -am "chore: bump version to $VERSION [skip ci]"
+          git tag -a "v$VERSION" -m "Pre-release v$VERSION"
+          git push --atomic origin HEAD:main "v$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build-docker:
+    runs-on: ubuntu-latest
+    needs: prepare-release
+    if: needs.prepare-release.outputs.version != ''
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.prepare-release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: v${{ needs.prepare-release.outputs.version }}
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+            ${{ env.IMAGE }}:dev
+          labels: |
+            org.opencontainers.image.version=${{ env.VERSION }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  create-release:
+    runs-on: ubuntu-latest
+    needs: [prepare-release, build-docker]
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare-release.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Create GitHub pre-release
+        run: |
+          printf '**Docker images**\n- `%s`\n- `%s`\n' "$IMAGE:$VERSION" "$IMAGE:dev" > notes.md
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "v$VERSION" --notes-file notes.md --generate-notes --prerelease
