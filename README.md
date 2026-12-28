@@ -205,7 +205,7 @@ under Settings and stored in the database.
 | `Dockerfile` | Multi-stage build (~150 MB image) |
 | `compose.yaml` | Local-dev compose with optional Mosquitto sidecar |
 | `addon/` | Home Assistant add-on wrapper |
-| `.github/workflows/` | CI (lint + test + build) and release (multi-arch GHCR push) |
+| `.github/workflows/` | CI, dev pre-releases, and promotion to production |
 | `tests/` | Policy engine, event normalizer, MQTT discovery, and auth tests |
 
 ## Development
@@ -233,6 +233,18 @@ on port 18099 and uses a temporary database containing synthetic devices.
 (cd frontend && npx playwright install chromium)
 npm run test:e2e --prefix frontend
 ```
+
+## Releases
+
+| Step | Result |
+|---|---|
+| Push to `main` | `:X.Y.Z-dev` and `:dev` images, plus a GitHub pre-release |
+| Run **Promote Dev to Production** in GitHub Actions and type `promote` | `:X.Y.Z` and `:latest` images, plus a GitHub release |
+
+`fix:` and other commits bump the patch version, `feat:` the minor version, and
+`feat!:` or `BREAKING CHANGE` the major version. The workflows commit the new
+version to `main`, so pull before your next push. `/healthz` reports the version
+that is running.
 
 ## Status
 

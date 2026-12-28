@@ -1,0 +1,194 @@
+name: Promote Dev to Production
+
+# Rebuilds the newest dev release as X.Y.Z and :latest, after running the tests.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "promote" to confirm promoting dev to production'
+        required: true
+        type: string
+      version_override:
+        description: "Override version (leave empty to use the latest dev version)"
+        required: false
+        type: string
+      skip_tests:
+        description: "Skip tests and npm audit (emergency only)"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  prepare-promotion:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      dev_tag: ${{ steps.version.outputs.dev_tag }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+    steps:
+      - name: Check confirmation and permission
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          [ "$CONFIRM" = promote ] || { echo "::error::Type 'promote' to confirm."; exit 1; }
+          [ "$GITHUB_ACTOR" = "$GITHUB_REPOSITORY_OWNER" ] || { echo "::error::Only the repository owner can promote."; exit 1; }
+
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Resolve version
+        id: version
+        env:
+          OVERRIDE: ${{ inputs.version_override }}
+        run: |
+          DEV=$(python3 scripts/version.py latest-dev)
+          VERSION="${OVERRIDE:-$DEV}"
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Version must be X.Y.Z"; exit 1; }
+          if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then
+            echo "::error::v$VERSION is already released"
+            exit 1
+          fi
+          docker manifest inspect "$IMAGE:$DEV-dev" > /dev/null || { echo "::error::The $DEV-dev image was never published"; exit 1; }
+          {
+            echo "version=$VERSION"
+            echo "dev_tag=v$DEV-dev"
+            echo "previous_tag=$(git tag -l 'v*' --sort=-v:refname | grep -v -- -dev | head -1)"
+          } >> "$GITHUB_OUTPUT"
+
+  test:
+    runs-on: ubuntu-latest
+    needs: prepare-promotion
+    steps:
+      - name: Note skipped tests
+        if: inputs.skip_tests
+        run: echo "::warning::Tests skipped by request"
+
+      - uses: actions/checkout@v6
+        if: ${{ !inputs.skip_tests }}
+        with:
+          ref: ${{ needs.prepare-promotion.outputs.dev_tag }}
+
+      - uses: actions/setup-node@v6
+        if: ${{ !inputs.skip_tests }}
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - uses: actions/setup-python@v6
+        if: ${{ !inputs.skip_tests }}
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Test and audit
+        if: ${{ !inputs.skip_tests }}
+        run: |
+          npm ci --prefix frontend
+          npm run build --prefix frontend
+          python -m pip install ".[dev]"
+          python -m pytest -q --no-cov
+          cd frontend
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+          npm audit --omit=dev --audit-level=moderate
+
+  docker-build:
+    runs-on: ubuntu-latest
+    needs: [prepare-promotion, test]
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.prepare-promotion.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.prepare-promotion.outputs.dev_tag }}
+
+      - run: python3 scripts/version.py set "$VERSION"
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: |
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+            ${{ env.IMAGE }}:latest
+          labels: |
+            org.opencontainers.image.version=${{ env.VERSION }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  create-release:
+    runs-on: ubuntu-latest
+    needs: [prepare-promotion, docker-build]
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare-promotion.outputs.version }}
+      DEV_TAG: ${{ needs.prepare-promotion.outputs.dev_tag }}
+      PREVIOUS_TAG: ${{ needs.prepare-promotion.outputs.previous_tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Commit version and tag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          MESSAGE="chore: promote dev to production v$VERSION [skip ci]"
+          MAIN=$(git rev-parse HEAD)
+          # Tag exactly what was built, even if main has moved on since.
+          git checkout --detach "$DEV_TAG"
+          python3 scripts/version.py set "$VERSION"
+          git commit -am "$MESSAGE"
+          git tag -a "v$VERSION" -m "Release v$VERSION"
+          if [ "$MAIN" != "$(git rev-parse "$DEV_TAG^{commit}")" ]; then
+            git checkout --detach "$MAIN"
+            sed -i "s/^version: .*/version: \"$VERSION\"/" addon/config.yaml
+            git diff --quiet || git commit -am "$MESSAGE"
+          fi
+          git push --atomic origin HEAD:main "v$VERSION"
+
+      - name: Create GitHub release
+        run: |
+          printf '**Docker images**\n- `%s`\n- `%s`\n' "$IMAGE:$VERSION" "$IMAGE:latest" > notes.md
+          gh release create "v$VERSION" --verify-tag --latest --title "v$VERSION" \
+            --notes-file notes.md --generate-notes \
+            ${PREVIOUS_TAG:+--notes-start-tag "$PREVIOUS_TAG"}
+          echo "Released **v$VERSION** as \`$IMAGE:$VERSION\` and \`$IMAGE:latest\`" >> "$GITHUB_STEP_SUMMARY"
