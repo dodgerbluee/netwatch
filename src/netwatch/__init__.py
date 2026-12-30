@@ -18,4 +18,4 @@ The package is small enough to read end-to-end; entrypoints live in
 
 from __future__ import annotations
 
-__version__ = "0.2.0-dev"
+__version__ = "0.2.1-dev"
