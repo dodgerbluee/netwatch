@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 
 from netwatch.auth.deps import current_user, current_user_optional, safe_next
 from netwatch.auth.passwords import hash_password, needs_rehash, verify_password
@@ -195,6 +196,13 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             },
         )
 
+    @router.post("/settings/username", response_class=HTMLResponse)
+    async def change_username(
+        new_username: Annotated[str, Form()],
+        user: Annotated[User, Depends(current_user)],
+    ) -> HTMLResponse:
+        return await _rename_user(user.id, new_username, actor=user)
+
     @router.post("/settings/display-name", response_class=HTMLResponse)
     async def change_display_name(
         new_display_name: Annotated[str, Form(max_length=128)],
@@ -295,6 +303,16 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             f'<span class="text-emerald-300 text-xs">User {escape(uname)} created.</span>'
             '<script>setTimeout(() => location.reload(), 800)</script>'
         )
+
+    @router.post("/settings/users/{user_id}/username", response_class=HTMLResponse)
+    async def rename_user(
+        user_id: int,
+        new_username: Annotated[str, Form()],
+        admin: Annotated[User, Depends(current_user)],
+    ) -> HTMLResponse:
+        if not admin.is_admin:
+            raise HTTPException(403)
+        return await _rename_user(user_id, new_username, actor=admin)
 
     @router.post("/settings/users/{user_id}/disable", response_class=HTMLResponse)
     async def disable_user(
@@ -618,6 +636,35 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+
+async def _rename_user(user_id: int, new_username: str, *, actor: User) -> HTMLResponse:
+    """Change a username. Sessions are keyed by user id, so logins survive."""
+
+    def error(message: str) -> HTMLResponse:
+        return HTMLResponse(
+            f'<span class="text-rose-300 text-xs">{message}</span>', status_code=400
+        )
+
+    # Login lowercases what is typed, so stored names must be lowercase too.
+    uname = new_username.strip().lower()
+    if not 2 <= len(uname) <= 64:
+        return error("Username must be 2-64 characters.")
+    try:
+        async with session_scope() as s:
+            u = await s.get(User, user_id)
+            if u is None:
+                raise HTTPException(404)
+            old = u.username
+            u.username = uname
+            await s.flush()
+    except IntegrityError:
+        return error("Username taken.")
+    log.info("auth.username.changed", old=old, new=uname, by=actor.id)
+    return HTMLResponse(
+        '<span class="text-emerald-300 text-xs">Username updated.</span>'
+        '<script>setTimeout(() => location.reload(), 800)</script>'
+    )
 
 
 async def _has_users() -> bool:
