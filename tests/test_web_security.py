@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from netwatch.auth.deps import safe_next
 from netwatch.auth.passwords import hash_password
@@ -95,3 +96,48 @@ async def test_verify_requires_a_configured_controller(app):
     async with browser(app) as client:
         await login(client, "admin")
         assert (await client.post("/api/ui/verify")).status_code == 400
+
+
+async def user_id(username):
+    async with session_scope() as session:
+        return await session.scalar(select(User.id).where(User.username == username))
+
+
+async def test_user_can_change_own_username(app):
+    async with browser(app) as client:
+        assert (await client.post("/settings/username", data={"new_username": "x1"})).is_redirect
+        await login(client, "viewer")
+        response = await client.post("/settings/username", data={"new_username": " NewName "})
+        assert response.status_code == 200
+        # The current session survives the rename.
+        assert 'value="newname"' in (await client.get("/settings")).text
+    async with browser(app) as client:
+        assert (await login(client, "viewer")).status_code == 401
+        assert (await login(client, "newname")).status_code == 303
+
+
+async def test_only_admins_can_rename_other_users(app):
+    target = await user_id("admin")
+    async with browser(app) as client:
+        await login(client, "viewer")
+        url = f"/settings/users/{target}/username"
+        assert (await client.post(url, data={"new_username": "owned"})).status_code == 403
+    assert await user_id("admin") == target
+
+    target = await user_id("viewer")
+    async with browser(app) as client:
+        await login(client, "admin")
+        url = f"/settings/users/{target}/username"
+        assert (await client.post(url, data={"new_username": "renamed"})).status_code == 200
+        missing = await client.post("/settings/users/999/username", data={"new_username": "abc"})
+        assert missing.status_code == 404
+    assert await user_id("renamed") == target
+
+
+@pytest.mark.parametrize("name", ["ADMIN", " a ", "x" * 65])
+async def test_invalid_or_taken_usernames_are_rejected(app, name):
+    async with browser(app) as client:
+        await login(client, "viewer")
+        response = await client.post("/settings/username", data={"new_username": name})
+        assert response.status_code == 400
+    assert await user_id("viewer") is not None

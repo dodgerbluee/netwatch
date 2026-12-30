@@ -266,6 +266,20 @@
     </dl>
 
     <form class="space-y-2 text-sm pt-3 border-t border-slate-800"
+          hx-post="/settings/username"
+          hx-target="#un-status"
+          hx-swap="innerHTML">
+      <h3 class="font-medium text-slate-300">Username</h3>
+      <input name="new_username" value="{{ me.username }}" aria-label="Username"
+             required minlength="2" maxlength="64" autocomplete="username" autocapitalize="none"
+             class="w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 font-mono" />
+      <div id="un-status" class="text-xs"></div>
+      <button class="px-3 py-1.5 rounded-md border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10 text-sm">
+        Update
+      </button>
+    </form>
+
+    <form class="space-y-2 text-sm pt-3 border-t border-slate-800"
           hx-post="/settings/display-name"
           hx-target="#dn-status"
           hx-swap="innerHTML">
@@ -338,7 +352,18 @@
         <tbody class="divide-y divide-slate-800">
           {% for u in users %}
           <tr>
-            <td class="px-3 py-2 font-mono">{{ u.username }}</td>
+            <td class="px-3 py-2">
+              <form class="flex items-center gap-1"
+                    hx-post="/settings/users/{{ u.id }}/username"
+                    hx-target="#rename-status-{{ u.id }}"
+                    hx-swap="innerHTML">
+                <input name="new_username" value="{{ u.username }}" aria-label="Username for {{ u.username }}"
+                       required minlength="2" maxlength="64" autocomplete="off" autocapitalize="none"
+                       class="w-40 bg-slate-950 border border-slate-700 rounded px-2 py-1 font-mono" />
+                <button class="px-2 py-1 text-xs rounded border border-slate-700 text-slate-300 hover:border-emerald-500/40">Rename</button>
+              </form>
+              <div id="rename-status-{{ u.id }}" class="text-xs"></div>
+            </td>
             <td class="px-3 py-2">{{ u.display_name or "—" }}</td>
             <td class="px-3 py-2">{{ u.source }}</td>
             <td class="px-3 py-2">{{ "admin" if u.is_admin else "user" }}</td>
@@ -406,4 +431,13 @@
     </div>
   </section>
 {% endif %}
+<script>
+  // htmx drops 4xx bodies by default, which would hide validation messages.
+  document.body.addEventListener('htmx:beforeSwap', (event) => {
+    if ([400, 401].includes(event.detail.xhr.status)) {
+      event.detail.shouldSwap = true;
+      event.detail.isError = false;
+    }
+  });
+</script>
 {% endblock %}
