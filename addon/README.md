@@ -11,12 +11,12 @@ This directory contains the manifest + glue that wraps the upstream
 4. **Start** the add-on and open `http://<your Home Assistant address>:8099`.
 5. Create the first administrator, then set up UniFi under **Settings → Integrations**.
 
-The add-on stores its SQLite DB in `/share/netwatch/netwatch.db` so it
-survives add-on updates.
+The add-on keeps its database in its own data folder, which Home Assistant includes in backups.
 
 ## Notes
 
-- Set `enforcement_enabled: false` until you've reviewed the device list
-  in the web UI; otherwise everything currently online may get blocked.
-- The default `mqtt.host` is `core-mosquitto`, which resolves inside the
-  HA add-on Docker network and points at the official Mosquitto add-on.
+- Netwatch is set up in its own web UI. The options on the add-on's configuration tab are not
+  read by the published image.
+- Leave enforcement off until you've reviewed the device list, or devices that are online now
+  may get blocked.
+- The official Mosquitto add-on answers at `core-mosquitto`, port 1883.

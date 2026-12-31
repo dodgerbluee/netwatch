@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import sqlite3
 
 import pytest
@@ -9,6 +10,7 @@ from sqlalchemy import select, text
 
 from netwatch.auth.oidc import registry
 from netwatch.auth.oidc.providers import AuthorizationStart, BaseOIDCProvider, OIDCIdentity
+from netwatch.cli import reset_password
 from netwatch.config import BootSettings, Settings
 from netwatch.db import migrate
 from netwatch.db.backup import restore_snapshot
@@ -109,6 +111,21 @@ async def test_admin_password_reset_ends_sessions(app):
         accept = {"Accept": "application/json"}
         assert (await viewer.get("/api/ui/session", headers=accept)).status_code == 401
         assert (await admin.get("/api/ui/session", headers=accept)).status_code == 200
+
+
+async def test_the_reset_command_lets_a_disabled_admin_back_in(app, monkeypatch, capsys):
+    async with session_scope() as session:
+        user = await session.scalar(select(User).where(User.username == "admin"))
+        user.is_disabled = True
+    for typed, name, code in (("short", "admin", 1), (NEW_PASSWORD, "nobody", 1)):
+        monkeypatch.setattr("sys.stdin", io.StringIO(typed + "\n"))
+        assert reset_password(app.state.settings, name) == code
+    assert "Administrators: admin" in capsys.readouterr().err
+    monkeypatch.setattr("sys.stdin", io.StringIO(NEW_PASSWORD + "\n"))
+    assert reset_password(app.state.settings, "Admin") == 0
+    async with browser(app) as client:
+        form = {"username": "admin", "password": NEW_PASSWORD}
+        assert (await client.post("/login", data=form)).status_code == 303
 
 
 async def test_changing_a_password_signs_out_other_devices_only(app):
