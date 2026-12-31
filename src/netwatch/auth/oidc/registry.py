@@ -11,22 +11,25 @@ from __future__ import annotations
 
 import asyncio
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from netwatch.auth.oidc.discovery import invalidate_cache
 from netwatch.auth.oidc.providers import BaseOIDCProvider, build_provider
 from netwatch.db.models import OAuthProvider as OAuthProviderRow
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
+from netwatch.secretbox import SecretBox
 
 log = get_logger(__name__)
 
 
 _providers: dict[str, BaseOIDCProvider] = {}
+# The exact issuer of each, or the typed address until someone has signed in.
+_issuers: dict[str, str] = {}
 _lock = asyncio.Lock()
 
 
-async def reload() -> None:
+async def reload(box: SecretBox) -> None:
     """Re-read all enabled providers from the DB."""
 
     async with _lock:
@@ -39,11 +42,10 @@ async def reload() -> None:
         new: dict[str, BaseOIDCProvider] = {}
         for row in rows:
             try:
+                row.client_secret = box.open(row.client_secret)
                 new[row.name] = build_provider(row)
-            except Exception as exc:  # noqa: BLE001
-                log.warning(
-                    "oidc.provider.invalid", name=row.name, error=repr(exc)
-                )
+            except Exception as exc:
+                log.warning("oidc.provider.invalid", name=row.name, error=repr(exc))
 
         # Invalidate discovery cache for any issuer that disappeared or changed.
         old_issuers = {p.issuer_url for p in _providers.values()}
@@ -53,11 +55,38 @@ async def reload() -> None:
 
         _providers.clear()
         _providers.update(new)
+        _issuers.clear()
+        _issuers.update(
+            {row.name: row.issuer or row.issuer_url.rstrip("/") for row in rows if row.name in new}
+        )
         log.info("oidc.providers.reloaded", count=len(_providers))
 
 
 def get(name: str) -> BaseOIDCProvider | None:
     return _providers.get(name)
+
+
+async def learn_issuer(name: str, issuer: str) -> None:
+    """Keep the exact issuer a provider reported. It can differ from the typed address."""
+    if _issuers.get(name) == issuer:
+        return
+    async with session_scope() as session:
+        await session.execute(
+            update(OAuthProviderRow).where(OAuthProviderRow.name == name).values(issuer=issuer)
+        )
+    if name in _providers:
+        _issuers[name] = issuer
+
+
+def recognises(*, name: str, issuer: str, subject: str, without: str = "") -> bool:
+    """Whether a usable provider can vouch for this account, exactly as the callback finds it:
+    by issuer, or by provider name for people connected before issuers were recorded.
+    """
+    return bool(subject) and any(
+        _issuers[provider] == issuer if issuer else provider == name
+        for provider in _providers
+        if provider != without
+    )
 
 
 def list_public() -> list[dict[str, str]]:

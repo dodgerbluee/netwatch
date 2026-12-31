@@ -15,9 +15,8 @@ function accountMenu(page: Page) {
 }
 
 async function chooseAppearance(page: Page, value: 'system' | 'light' | 'dark'): Promise<void> {
-  await accountMenu(page).click();
-  await page.getByLabel('Appearance').selectOption(value);
-  await accountMenu(page).click();
+  await page.evaluate(value => localStorage.setItem('netwatch-theme', value), value);
+  await page.reload();
 }
 
 test('desktop inventory, URL filters, activity and keyboard navigation', async ({ page }, testInfo) => {
@@ -36,7 +35,7 @@ test('desktop inventory, URL filters, activity and keyboard navigation', async (
   await device.focus();
   await device.press('Enter');
   await expect(page.getByRole('heading', { name: 'Living room speaker' })).toBeVisible();
-  await page.getByRole('button', { name: 'Activity' }).click();
+  await page.getByLabel('Device sections').getByRole('link', { name: 'Activity' }).click();
   await expect(page.getByText(/-54 dBm/)).toBeVisible();
   await page.getByRole('link', { name: /View all recent sightings/ }).click();
   await expect(page.getByLabel('Filter by MAC')).toHaveValue(speaker);
@@ -51,11 +50,10 @@ test('desktop inventory, URL filters, activity and keyboard navigation', async (
 test('mobile account menu is visible and fits a 320px screen', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await login(page);
-  await expect(accountMenu(page).getByText('Account', { exact: true })).toBeVisible();
   await accountMenu(page).click();
-  const menu = page.locator('.profile-dropdown');
+  const menu = page.locator('.account-menu');
   await expect(menu.getByRole('link', { name: 'Settings' })).toBeVisible();
-  await expect(menu.getByRole('combobox', { name: 'Appearance' })).toBeVisible();
+  await expect(menu.getByRole('button', { name: /(Light|Dark) mode/ })).toBeVisible();
   const bounds = await menu.boundingBox();
   expect(bounds!.x).toBeGreaterThanOrEqual(0);
   expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(320);
@@ -72,14 +70,15 @@ test('mobile dark mode, review workflow, confirmation and settings bridge', asyn
   await page.screenshot({ path: testInfo.outputPath('mobile-dark.png'), fullPage: true });
   await page.getByRole('button', { name: /Needs review/ }).click();
   await page.getByRole('link', { name: /Guest tablet/ }).click();
-  await expect(page.getByLabel('Device type')).toHaveValue('camera');
-  await expect(page.getByRole('checkbox', { name: 'Guest lab' })).toBeChecked();
   await page.getByRole('button', { name: 'Block device', exact: true }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Cancel' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).not.toBeVisible();
   await page.getByRole('button', { name: 'Approve device', exact: true }).click();
+  await expect(page.getByLabel('Device type')).toHaveValue('camera');
+  await expect(page.getByRole('checkbox', { name: 'Guest lab' })).toBeChecked();
+  await page.getByRole('dialog').getByRole('button', { name: 'Approve device' }).click();
   await expect(page.getByText(/Device updated\./)).toBeVisible();
   await expect(page.getByText('Approved', { exact: true })).toBeVisible();
   await expect.poll(async () => {
@@ -92,21 +91,27 @@ test('mobile dark mode, review workflow, confirmation and settings bridge', asyn
   await expect(page).toHaveURL(/status=unapproved$/);
   await expect(page.getByText('No devices match')).toBeVisible();
   await accountMenu(page).click();
-  await page.getByRole('banner').getByRole('link', { name: 'Settings', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
-  await accountMenu(page).click();
-  await expect(page.getByLabel('Appearance')).toHaveValue('dark');
-  await accountMenu(page).click();
+  await page.locator('.account-menu').getByRole('link', { name: 'Admin', exact: true }).click();
+  await page.getByRole('link', { name: 'Backups' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.getByRole('button', { name: 'Import database' }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
-  await page.getByLabel('Snapshot file').setInputFiles({
+  await page.getByLabel('Database file').setInputFiles({
     name: 'invalid.db', mimeType: 'application/vnd.sqlite3', buffer: Buffer.from('invalid'),
   });
   await page.getByLabel('Type REPLACE to confirm').fill('wrong');
-  await page.getByRole('button', { name: 'Import & replace' }).click();
-  await expect(page.getByText(/type REPLACE to confirm/i, { exact: false }).filter({ hasText: /refusing/i })).toBeVisible();
+  await page.getByLabel('Your current password').fill('wrong');
+  await page.getByRole('button', { name: 'Import and replace' }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('Type REPLACE to confirm.');
+  await page.getByLabel('Type REPLACE to confirm').fill('REPLACE');
+  await page.getByRole('button', { name: 'Import and replace' }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('Your current password is not right.');
+  await page.getByLabel('Your current password').fill('browser-fixture-only');
+  await page.getByRole('button', { name: 'Import and replace' }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).not.toHaveText('Your current password is not right.');
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('dialog')).not.toBeVisible();
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   const download = page.waitForEvent('download');
   await page.getByRole('link', { name: 'Export database' }).click();
   expect((await download).suggestedFilename()).toMatch(/\.db$/);
@@ -114,22 +119,25 @@ test('mobile dark mode, review workflow, confirmation and settings bridge', asyn
 
 test('policies save for SSIDs with spaces and slash and survive reload', async ({ page }) => {
   await login(page, '/policies?ssid=Workshop%20%2F%20IoT');
-  const workshop = page.locator('details').filter({ has: page.getByText('Workshop', { exact: true }) });
+  const workshop = page.getByRole('dialog', { name: 'Edit Workshop' });
   await expect(workshop.getByLabel('VLAN')).toHaveValue('30');
   await workshop.getByLabel('Description').fill('Test policy description');
   await workshop.getByLabel('Automatically block unknown devices').uncheck();
-  await workshop.getByRole('button', { name: 'Save policy' }).click();
-  await expect(workshop.getByText('Policy saved.', { exact: true })).toBeVisible();
-  await expect(workshop.getByText('Allows unknown devices')).toBeVisible();
+  await workshop.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Policy saved.', { exact: true })).toBeVisible();
+  await expect(page.getByText('Allows unknown')).toBeVisible();
   await page.reload();
+  await page.getByRole('button', { name: 'Edit Workshop' }).click();
   await expect(workshop.getByLabel('Description')).toHaveValue('Test policy description');
   await expect(workshop.getByLabel('Automatically block unknown devices')).not.toBeChecked();
 });
 
 test('session expiry offers sign-in and settings preserve user permissions', async ({ page }) => {
   await login(page, '/settings', 'viewer');
-  await expect(page.getByRole('heading', { name: 'Your account' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Users', exact: true })).toHaveCount(0);
+  await expect(page).toHaveURL(/\/settings\/appearance$/);
+  await expect(page.getByRole('link', { name: 'Integrations' })).toHaveCount(0);
+  await page.goto('/admin/users');
+  await expect(page.getByText('Only administrators can open Admin.')).toBeVisible();
   await page.goto('/networks');
   const wired = page.locator('.network-card').filter({ hasText: 'Wired' });
   await expect(wired).not.toHaveAttribute('open', '');
@@ -147,7 +155,7 @@ test('controller rejection stays visible and retry clears both blocklists', asyn
   await page.setViewportSize({ width: 390, height: 844 });
   await login(page, '/?status=blocked');
   await chooseAppearance(page, 'dark');
-  await expect(page.getByText('Blocked in UniFi', { exact: true })).toBeVisible();
+  await expect(page.locator('.badge.blocked')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('01-before-blocked-mobile.png'), fullPage: true });
   await page.getByRole('link', { name: /Studio workstation/ }).click();
   await expect(page.getByText('Approved', { exact: true })).toBeVisible();
@@ -157,7 +165,7 @@ test('controller rejection stays visible and retry clears both blocklists', asyn
   await page.screenshot({ path: testInfo.outputPath('02-unblock-confirmation-mobile.png'), fullPage: true });
   await page.getByRole('dialog').getByRole('button', { name: 'Unblock device' }).click();
   await expect(page.getByText(/UniFi did not confirm/)).toBeVisible();
-  await expect(page.getByText('Blocked in UniFi', { exact: true })).toBeVisible();
+  await expect(page.locator('.badge.blocked')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('03-controller-rejection-mobile.png'), fullPage: true });
 
   await page.request.post('/fixture/controller/allow');
@@ -166,7 +174,7 @@ test('controller rejection stays visible and retry clears both blocklists', asyn
   await page.getByRole('button', { name: 'Unblock device', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Unblock device' }).click();
   await expect(page.getByText(/UniFi verified the change/)).toBeVisible();
-  await expect(page.getByText('Blocked in UniFi', { exact: true })).toHaveCount(0);
+  await expect(page.locator('.badge.blocked')).toHaveCount(0);
   await expect(page.getByText('Approved', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('04-verified-recovery-desktop.png'), fullPage: true });
   const response = await page.request.post('/fixture/controller/allow');
@@ -178,22 +186,23 @@ test('controller rejection stays visible and retry clears both blocklists', asyn
     mac_filter_list: ['02:00:00:00:00:04'],
     mac_filter_enabled: true,
   });
-  await page.getByRole('button', { name: 'Access', exact: true }).click();
+  await page.getByRole('link', { name: 'Access', exact: true }).click();
   await expect(page.getByText('Explicitly allowed', { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('05-preserved-network-access-desktop.png'), fullPage: true });
   await page.getByRole('link', { name: 'Back to devices' }).click();
   await expect(page.getByText('No devices match')).toBeVisible();
 });
 
-test('settings shares the toolbar, theme, and select styles with Angular views', async ({ page }, testInfo) => {
+test('the account menu works by keyboard and carries the theme to every page', async ({ page }, testInfo) => {
   await login(page);
   const desktopNav = page.getByRole('navigation', { name: 'Main navigation' });
-  const toolbar = page.getByRole('banner');
-  const settingsLink = toolbar.getByRole('link', { name: 'Settings', exact: true });
+  const menu = page.locator('.account-menu');
+  const settingsLink = menu.getByRole('link', { name: 'Settings', exact: true });
   await expect(settingsLink).toHaveCount(0);
   await accountMenu(page).focus();
   await page.keyboard.press('Enter');
-  await toolbar.getByRole('combobox', { name: 'Appearance' }).selectOption('dark');
+  await menu.getByRole('button', { name: 'Dark mode' }).click();
+  await expect(menu.getByRole('button', { name: 'Light mode' })).toBeVisible();
   await settingsLink.focus();
   await page.keyboard.press('Escape');
   await expect(accountMenu(page)).toBeFocused();
@@ -203,16 +212,16 @@ test('settings shares the toolbar, theme, and select styles with Angular views',
   await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
   await accountMenu(page).click();
   await expect(settingsLink).toHaveAttribute('aria-current', 'page');
-  await expect(toolbar.getByRole('combobox', { name: 'Appearance' })).toHaveValue('dark');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(desktopNav.getByRole('link', { name: 'Settings' })).toHaveCount(0);
-  const settingsDropdown = page.locator('select[name="cookie_samesite"]');
-  await expect(settingsDropdown).toHaveClass(/nw-select/);
+  await page.goto('/settings/appearance');
+  await expect(page.getByRole('combobox', { name: 'Theme' })).toHaveValue('dark');
+  await expect(page.getByRole('combobox', { name: 'Theme' })).toHaveClass(/nw-select/);
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/static/favicon.svg');
   await expect(page.locator('.brand img')).toHaveAttribute('src', '/static/favicon.svg');
   await page.screenshot({ path: testInfo.outputPath('settings-navy.png') });
   await desktopNav.getByRole('link', { name: 'Devices' }).click();
-  await accountMenu(page).click();
-  await expect(toolbar.getByRole('combobox', { name: 'Appearance' })).toHaveValue('dark');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(page.getByRole('combobox', { name: 'Status' })).toHaveClass(/nw-select/);
 });
 

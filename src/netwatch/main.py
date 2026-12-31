@@ -12,13 +12,16 @@ exits on SIGTERM/SIGINT or repeated unrecoverable failures.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import signal
+import sys
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import AsyncIterator
 
 import uvicorn
 from fastapi import FastAPI
+from pydantic import ValidationError
 
 from netwatch.config import Settings, get_settings
 from netwatch.logging import configure_logging, get_logger
@@ -50,12 +53,33 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 def create() -> FastAPI:
     settings = get_settings()
     configure_logging(settings.log_level)
-    app = create_app(settings=settings, lifespan=lifespan)
-    return app
+    return create_app(settings=settings, lifespan=lifespan)
 
 
 def run() -> None:
-    settings = get_settings()
+    """`netwatch` serves; `netwatch reset-password NAME` lets an admin back in."""
+    parser = argparse.ArgumentParser(prog="netwatch")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("serve", help="run the service (the default)")
+    reset = commands.add_parser("reset-password", help="set a new password for someone")
+    reset.add_argument("username")
+    args = parser.parse_args()
+
+    try:
+        settings = get_settings()
+    except ValidationError as exc:
+        for error in exc.errors():
+            name = "NETWATCH_" + "_".join(str(part) for part in error["loc"]).upper()
+            print(f"{name}: {error['msg']}", file=sys.stderr)
+        raise SystemExit(2) from None
+    if args.command == "reset-password":
+        from netwatch.cli import reset_password
+
+        raise SystemExit(reset_password(settings, args.username))
+    serve(settings)
+
+
+def serve(settings: Settings) -> None:
     configure_logging(settings.log_level)
 
     config = uvicorn.Config(
@@ -64,6 +88,8 @@ def run() -> None:
         host=settings.http_host,
         port=settings.http_port,
         log_level=settings.log_level.lower(),
+        # Let uvicorn's messages reach our handlers, and so Admin -> Logs.
+        log_config=None,
         access_log=False,
         loop="uvloop" if _has_uvloop() else "auto",
     )

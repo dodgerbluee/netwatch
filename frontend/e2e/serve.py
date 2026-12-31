@@ -1,5 +1,6 @@
 """Serve the packaged frontend against an isolated, synthetic Netwatch database."""
 
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -30,8 +31,13 @@ async def controller_entry(client: UnifiClient) -> UnifiClient:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await init_db(app.state.settings)
+    copies = app.state.settings.data_dir / "backups"
+    copies.mkdir()
+    (copies / "netwatch-schema0-20260101T000000000000Z.db").write_text("invented")
     app.state.settings.unifi = UniFiConfig(
-        host="http://controller.test", username="test", password="fixture"  # noqa: S106
+        host="http://controller.test",
+        username="test",
+        password="fixture",  # noqa: S106
     )
     for index in range(1, 5):
         mac = f"02:00:00:00:00:{index:02d}"
@@ -49,6 +55,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     username="operator", display_name="Alex", password_hash=password, is_admin=True
                 ),
                 User(username="viewer", display_name="Jamie", password_hash=password),
+                User(username="sam", oidc_provider="removed", oidc_subject="invented"),
                 Policy(ssid="Workshop / IoT", internal_name="Workshop", vlan=30),
                 Device(
                     mac="02:00:00:00:00:01",
@@ -147,4 +154,4 @@ if __name__ == "__main__":
                 "commands": controller.commands,
             }
 
-        uvicorn.run(app, host="127.0.0.1", port=18099)
+        uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("NETWATCH_UI_PORT", "18099")))

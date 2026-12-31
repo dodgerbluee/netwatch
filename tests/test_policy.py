@@ -58,11 +58,11 @@ def test_known_device_on_allowed_ssid_is_silent(make_event, make_device, make_po
         device=make_device(
             status=DeviceStatus.KNOWN,
             kind=DeviceKind.PERSONAL,
-            owner="ivy",
-            allowed_ssids=["home-kids"],
+            owner="sam",
+            allowed_ssids=["Playroom"],
         ),
         policy=make_policy(),
-        event=make_event(ssid="home-kids"),
+        event=make_event(ssid="Playroom"),
         enforcement_enabled=True,
     )
     assert decision.verdict == Verdict.ALLOW
@@ -73,15 +73,15 @@ def test_known_device_on_wrong_ssid_notifies(make_event, make_device, make_polic
         device=make_device(
             status=DeviceStatus.KNOWN,
             kind=DeviceKind.PERSONAL,
-            owner="ivy",
-            allowed_ssids=["home-kids"],
+            owner="sam",
+            allowed_ssids=["Playroom"],
         ),
         policy=make_policy(
-            ssid="home-trusted",
+            ssid="Upstairs",
             allow_kinds=["personal"],
-            allow_owners=["alex", "kim"],
+            allow_owners=["alex", "riley"],
         ),
-        event=make_event(ssid="home-trusted"),
+        event=make_event(ssid="Upstairs"),
         enforcement_enabled=True,
     )
     assert decision.verdict == Verdict.NOTIFY_WRONG_SSID
@@ -89,7 +89,7 @@ def test_known_device_on_wrong_ssid_notifies(make_event, make_device, make_polic
 
 
 def test_policy_implicitly_allows_kind_and_owner(make_event, make_device, make_policy):
-    """Adult on Trusted with policy.allow_owners=[alex,kim] is allowed even if
+    """Adult on Trusted with policy.allow_owners=[alex,riley] is allowed even if
     allowed_ssids on the device entry is empty."""
 
     decision = decide(
@@ -100,11 +100,11 @@ def test_policy_implicitly_allows_kind_and_owner(make_event, make_device, make_p
             allowed_ssids=[],
         ),
         policy=make_policy(
-            ssid="home-trusted",
+            ssid="Upstairs",
             allow_kinds=["personal"],
-            allow_owners=["alex", "kim"],
+            allow_owners=["alex", "riley"],
         ),
-        event=make_event(ssid="home-trusted"),
+        event=make_event(ssid="Upstairs"),
         enforcement_enabled=True,
     )
     assert decision.verdict == Verdict.ALLOW
@@ -118,15 +118,15 @@ def test_kid_owner_blocked_on_trusted(make_event, make_device, make_policy):
         device=make_device(
             status=DeviceStatus.KNOWN,
             kind=DeviceKind.PERSONAL,
-            owner="oscar",
-            allowed_ssids=["home-kids"],
+            owner="robin",
+            allowed_ssids=["Playroom"],
         ),
         policy=make_policy(
-            ssid="home-trusted",
+            ssid="Upstairs",
             allow_kinds=["personal"],
-            allow_owners=["alex", "kim"],  # oscar NOT in here
+            allow_owners=["alex", "riley"],  # robin NOT in here
         ),
-        event=make_event(ssid="home-trusted"),
+        event=make_event(ssid="Upstairs"),
         enforcement_enabled=True,
     )
     assert decision.verdict == Verdict.NOTIFY_WRONG_SSID

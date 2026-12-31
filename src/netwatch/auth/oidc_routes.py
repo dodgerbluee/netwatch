@@ -1,61 +1,48 @@
-"""OIDC HTTP routes.
+"""Single sign-on: start, callback, and connecting it to an existing account.
 
-Public:
-  GET  /auth/oidc/providers           list enabled providers for login page
+  GET  /auth/oidc/providers           list enabled providers
   GET  /auth/oidc/login               start authorize redirect (?provider=name&next=/)
   GET  /auth/oidc/callback            IdP returns here with ?code & ?state
 
-Admin (require is_admin):
-  GET    /settings/sso                 render Settings SSO panel (htmx fragment)
-  POST   /settings/sso                 create provider
-  POST   /settings/sso/{id}            update provider
-  POST   /settings/sso/{id}/delete     delete provider
-  POST   /settings/sso/test            try discovery against a candidate issuer
+An account belongs to a person at the provider by issuer and subject. A matching
+email or username never connects them, because a provider may let anyone choose those.
 """
 
 from __future__ import annotations
 
+import hmac
 from datetime import UTC, datetime, timedelta
-from html import escape
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from fastapi.templating import Jinja2Templates
-from sqlalchemy import delete, select
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse, Response
+from sqlalchemy import delete, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from netwatch.auth.deps import current_user, safe_next
+from netwatch.auth.deps import safe_next
+from netwatch.auth.names import clean_username
 from netwatch.auth.oidc import registry as oidc_registry
-from netwatch.auth.oidc.discovery import fetch_discovery, invalidate_cache
-from netwatch.auth.oidc.providers import OIDCError
-from netwatch.auth.sessions import create_session
+from netwatch.auth.oidc.providers import BaseOIDCProvider, OIDCIdentity
+from netwatch.auth.routes import set_session_cookie, start_session
 from netwatch.config import Settings
-from netwatch.db.models import (
-    OAuthProvider as OAuthProviderRow,
-)
-from netwatch.db.models import (
-    OAuthProviderKind,
-    OAuthState,
-    User,
-    UserSource,
-)
+from netwatch.db.models import OAuthState, User, UserSource
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
 
 log = get_logger(__name__)
 
 OIDC_STATE_TTL = timedelta(minutes=10)
+STATE_COOKIE = "netwatch_sso"
 
 
 def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _callback_url(request: Request, settings: Settings) -> str:
-    """Compute the redirect_uri the IdP must POST/GET back to.
+def callback_url(request: Request, settings: Settings) -> str:
+    """The redirect_uri to register at the provider.
 
-    Prefers `auth.external_url` if configured (production behind a proxy);
-    otherwise derives from the incoming request scheme + host.
+    Prefers the address set in Admin (needed behind a proxy); otherwise derives
+    it from the incoming request scheme + host.
     """
 
     if settings.auth.external_url:
@@ -63,46 +50,66 @@ def _callback_url(request: Request, settings: Settings) -> str:
     return str(request.url_for("oidc_callback"))
 
 
-def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter:
-    router = APIRouter()
-    cookie = settings.auth.cookie_name
+async def begin(
+    request: Request,
+    settings: Settings,
+    provider: BaseOIDCProvider,
+    *,
+    next_url: str,
+    link_user_id: int | None = None,
+) -> tuple[str, str]:
+    """Remember a new attempt. Returns the provider's address and the state."""
+    redirect_uri = callback_url(request, settings)
+    start = await provider.begin_authorization(redirect_uri=redirect_uri)
+    async with session_scope() as session:
+        session.add(
+            OAuthState(
+                state=start.state,
+                provider_name=provider.name,
+                code_verifier=start.code_verifier,
+                nonce=start.nonce,
+                redirect_uri=redirect_uri,
+                next_url=safe_next(next_url),
+                link_user_id=link_user_id,
+            )
+        )
+    return start.url, start.state
 
-    # ----- public: providers list ---------------------------------------
+
+def set_state_cookie(response: Response, request: Request, settings: Settings, state: str) -> None:
+    """Tie the attempt to this browser, so nobody can finish it in someone else's."""
+    https = "https" in (request.url.scheme, request.headers.get("x-forwarded-proto", ""))
+    response.set_cookie(
+        STATE_COOKIE,
+        state,
+        max_age=int(OIDC_STATE_TTL.total_seconds()),
+        httponly=True,
+        secure=settings.auth.cookie_secure or https,
+        samesite="lax",
+        path="/auth/oidc",
+    )
+
+
+def build_router(*, settings: Settings) -> APIRouter:
+    router = APIRouter()
 
     @router.get("/auth/oidc/providers")
     async def list_providers() -> JSONResponse:
         return JSONResponse({"providers": oidc_registry.list_public()})
 
-    # ----- public: kick off login --------------------------------------
-
     @router.get("/auth/oidc/login")
     async def oidc_login(request: Request, provider: str, next: str = "/") -> RedirectResponse:
-        prov = oidc_registry.get(provider)
-        if prov is None:
-            raise HTTPException(404, f"unknown provider: {provider}")
-
-        redirect_uri = _callback_url(request, settings)
+        found = oidc_registry.get(provider)
+        if found is None:
+            return _back_to_login("sso_unavailable")
         try:
-            auth_start = await prov.begin_authorization(redirect_uri=redirect_uri)
-        except Exception as exc:  # noqa: BLE001
+            url, state = await begin(request, settings, found, next_url=next)
+        except Exception as exc:
             log.warning("oidc.login.start_failed", provider=provider, error=repr(exc))
-            raise HTTPException(502, f"OIDC discovery failed: {exc}") from exc
-
-        async with session_scope() as s:
-            s.add(
-                OAuthState(
-                    state=auth_start.state,
-                    provider_name=provider,
-                    code_verifier=auth_start.code_verifier,
-                    nonce=auth_start.nonce,
-                    redirect_uri=redirect_uri,
-                    next_url=safe_next(next),
-                )
-            )
-
-        return RedirectResponse(auth_start.url, status_code=status.HTTP_302_FOUND)
-
-    # ----- public: IdP callback ----------------------------------------
+            return _back_to_login("sso_unavailable")
+        response = RedirectResponse(url, status_code=302)
+        set_state_cookie(response, request, settings, state)
+        return response
 
     @router.get("/auth/oidc/callback", name="oidc_callback")
     async def oidc_callback(
@@ -112,317 +119,153 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         error: str | None = None,
         error_description: str | None = None,
     ) -> RedirectResponse:
+        attempt = await _take_attempt(request, state)
+        link_user_id = attempt.link_user_id if attempt else None
+
+        def fail(reason: str) -> RedirectResponse:
+            if link_user_id is not None:
+                return RedirectResponse("/settings/account?sso=failed", status_code=303)
+            return _back_to_login(reason)
+
         if error:
-            log.info("oidc.callback.error_from_idp", error=error, desc=error_description)
-            return RedirectResponse(
-                "/login?error=" + (error_description or error)[:200], status_code=303
-            )
-        if not code or not state:
-            return RedirectResponse("/login?error=missing_code_or_state", status_code=303)
-
-        async with session_scope() as s:
-            state_row = await s.get(OAuthState, state)
-            if state_row is None:
-                return RedirectResponse("/login?error=unknown_state", status_code=303)
-            # Same-row read; capture fields then delete to make state single-use.
-            provider_name = state_row.provider_name
-            code_verifier = state_row.code_verifier
-            nonce = state_row.nonce
-            redirect_uri = state_row.redirect_uri
-            next_url = state_row.next_url
-            created_at = state_row.created_at
-            if created_at.tzinfo is None:
-                created_at = created_at.replace(tzinfo=UTC)
-            await s.delete(state_row)
-
-        if _now() - created_at > OIDC_STATE_TTL:
-            return RedirectResponse("/login?error=state_expired", status_code=303)
-
-        prov = oidc_registry.get(provider_name)
-        if prov is None:
-            return RedirectResponse("/login?error=provider_unavailable", status_code=303)
-
+            log.warning("oidc.callback.refused", error=error, description=error_description)
+            return fail("sso_failed")
+        if attempt is None or not code:
+            return fail("sso_expired")
+        provider = oidc_registry.get(attempt.provider_name)
+        if provider is None:
+            return fail("sso_unavailable")
         try:
-            tokens = await prov.exchange_code(
-                code=code, redirect_uri=redirect_uri, code_verifier=code_verifier
+            identity = await provider.identify(
+                code=code,
+                redirect_uri=attempt.redirect_uri,
+                code_verifier=attempt.code_verifier,
+                nonce=attempt.nonce,
             )
-            id_token = tokens.get("id_token")
-            if not id_token:
-                raise OIDCError("token response missing id_token")
-            claims = await prov.verify_id_token(id_token=id_token, nonce=nonce)
-        except (OIDCError, Exception) as exc:  # noqa: BLE001
-            log.warning(
-                "oidc.callback.exchange_failed",
-                provider=provider_name,
-                error=repr(exc),
-            )
-            return RedirectResponse(
-                "/login?error=" + str(exc)[:200].replace(" ", "_"), status_code=303
-            )
+        except Exception as exc:
+            log.warning("oidc.callback.failed", provider=provider.name, error=repr(exc))
+            return fail("sso_failed")
 
-        identity = prov.to_identity(claims)
-        if not identity.subject or not identity.username:
-            return RedirectResponse("/login?error=incomplete_claims", status_code=303)
-
-        # Resolve or auto-provision the user, then mint a session.
-        async with session_scope() as s:
-            # 1. Existing OIDC user with same provider+subject?
-            res = await s.execute(
-                select(User).where(
-                    User.oidc_provider == provider_name,
-                    User.oidc_subject == identity.subject,
-                )
-            )
-            user = res.scalar_one_or_none()
-
-            # 2. Try to link by email (e.g. someone first logged in locally).
-            if user is None and identity.email:
-                res = await s.execute(
-                    select(User).where(User.email == identity.email)
-                )
-                user = res.scalar_one_or_none()
-
-            # 3. Try to link by username.
-            if user is None and identity.username:
-                res = await s.execute(
-                    select(User).where(User.username == identity.username)
-                )
-                user = res.scalar_one_or_none()
-
-            # If we matched an existing user (step 2 or 3), link the OIDC identity.
-            if user is not None and not user.oidc_subject:
-                user.oidc_provider = provider_name
-                user.oidc_subject = identity.subject
-                if not user.password_hash:
-                    user.source = UserSource.OIDC
-
-            # 4. Auto-register if allowed.
+        await oidc_registry.learn_issuer(provider.name, identity.issuer)
+        async with session_scope() as session:
+            user = await _find(session, provider, identity)
+            if link_user_id is not None:
+                return await _connect(session, link_user_id, user, provider, identity)
             if user is None:
-                if not prov.auto_register:
-                    return RedirectResponse(
-                        "/login?error=auto_register_disabled", status_code=303
-                    )
-                # Ensure username uniqueness; suffix if taken.
-                base = identity.username
-                candidate = base
-                i = 2
-                while True:
-                    res = await s.execute(
-                        select(User).where(User.username == candidate)
-                    )
-                    if res.scalar_one_or_none() is None:
-                        break
-                    candidate = f"{base}-{i}"
-                    i += 1
-                user = User(
-                    username=candidate,
-                    display_name=identity.display_name or "",
-                    email=identity.email,
-                    source=UserSource.OIDC,
-                    oidc_provider=provider_name,
-                    oidc_subject=identity.subject,
-                    is_admin=prov.default_admin,
-                )
-                s.add(user)
-                await s.flush()
-                log.info("oidc.user.provisioned", username=user.username)
-
+                user, reason = await _join(session, provider, identity)
+                if user is None:
+                    return fail(reason)
             if user.is_disabled:
-                return RedirectResponse("/login?error=user_disabled", status_code=303)
-
-            # Keep email fresh from OIDC; display_name is user-editable so don't overwrite.
-            if identity.email and identity.email != user.email:
+                return fail("disabled")
+            user.oidc_issuer = identity.issuer
+            if identity.email and not user.email:
                 user.email = identity.email
-
-            session_row = await create_session(
-                s,
-                user=user,
-                lifetime=timedelta(days=settings.auth.session_lifetime_days),
-                user_agent=request.headers.get("User-Agent", ""),
-                ip=request.client.host if request.client else "",
-            )
-            token = session_row.token
-            log.info(
-                "oidc.login.ok",
-                provider=provider_name,
-                username=user.username,
-            )
-
-        resp = RedirectResponse(next_url or "/", status_code=303)
-        resp.set_cookie(
-            key=cookie,
-            value=token,
-            max_age=settings.auth.session_lifetime_days * 86400,
-            httponly=True,
-            secure=settings.auth.cookie_secure,
-            samesite=settings.auth.cookie_samesite,
-            path="/",
-        )
-        return resp
-
-    # ----- admin: render Settings SSO panel (htmx fragment) -------------
-
-    @router.get("/settings/sso", response_class=HTMLResponse)
-    async def settings_sso(
-        request: Request,
-        admin: Annotated[User, Depends(current_user)],
-    ) -> HTMLResponse:
-        if not admin.is_admin:
-            raise HTTPException(403)
-        async with session_scope() as s:
-            res = await s.execute(
-                select(OAuthProviderRow).order_by(OAuthProviderRow.name)
-            )
-            providers = list(res.scalars().all())
-        return templates.TemplateResponse(
-            request,
-            "_settings_sso.html",
-            {"providers": providers, "OAuthProviderKind": OAuthProviderKind},
-        )
-
-    # ----- admin: test discovery against a candidate issuer -------------
-
-    @router.post("/settings/sso/test", response_class=HTMLResponse)
-    async def settings_sso_test(
-        issuer_url: Annotated[str, Form()],
-        admin: Annotated[User, Depends(current_user)],
-    ) -> HTMLResponse:
-        if not admin.is_admin:
-            raise HTTPException(403)
-        try:
-            disc = await fetch_discovery(issuer_url.strip())
-        except Exception as exc:  # noqa: BLE001
-            return HTMLResponse(
-                f'<span class="text-rose-300 text-xs">discovery failed: {escape(str(exc))}</span>'
-            )
-        finally:
-            invalidate_cache(issuer_url.strip())
-        return HTMLResponse(
-            '<span class="text-emerald-300 text-xs">'
-            f'OK · issuer={escape(disc.issuer)}</span>'
-        )
-
-    # ----- admin: create provider --------------------------------------
-
-    @router.post("/settings/sso", response_class=HTMLResponse)
-    async def settings_sso_create(
-        admin: Annotated[User, Depends(current_user)],
-        name: Annotated[str, Form(min_length=2, max_length=64)],
-        display_name: Annotated[str, Form(min_length=1, max_length=128)],
-        kind: Annotated[str, Form()],
-        client_id: Annotated[str, Form()],
-        client_secret: Annotated[str, Form()],
-        issuer_url: Annotated[str, Form()],
-        scopes: Annotated[str, Form()] = "openid,profile,email",
-        auto_register: Annotated[bool, Form()] = True,
-        default_admin: Annotated[bool, Form()] = False,
-        enabled: Annotated[bool, Form()] = True,
-    ) -> HTMLResponse:
-        if not admin.is_admin:
-            raise HTTPException(403)
-        try:
-            kind_enum = OAuthProviderKind(kind)
-        except ValueError:
-            return HTMLResponse(
-                '<span class="text-rose-300 text-xs">invalid kind</span>', status_code=400
-            )
-        async with session_scope() as s:
-            res = await s.execute(
-                select(OAuthProviderRow).where(OAuthProviderRow.name == name.strip())
-            )
-            if res.scalar_one_or_none() is not None:
-                return HTMLResponse(
-                    '<span class="text-rose-300 text-xs">name already exists</span>',
-                    status_code=400,
-                )
-            s.add(
-                OAuthProviderRow(
-                    name=name.strip(),
-                    display_name=display_name.strip(),
-                    kind=kind_enum,
-                    client_id=client_id.strip(),
-                    client_secret=client_secret,
-                    issuer_url=issuer_url.strip(),
-                    scopes=scopes.strip(),
-                    auto_register=auto_register,
-                    default_admin=default_admin,
-                    enabled=enabled,
-                )
-            )
-        await oidc_registry.reload()
-        return HTMLResponse(
-            '<span class="text-emerald-300 text-xs">provider created</span>'
-            "<script>htmx.trigger(document.body, 'sso:refresh')</script>"
-        )
-
-    # ----- admin: update provider --------------------------------------
-
-    @router.post("/settings/sso/{provider_id}", response_class=HTMLResponse)
-    async def settings_sso_update(
-        provider_id: int,
-        admin: Annotated[User, Depends(current_user)],
-        display_name: Annotated[str, Form()] = "",
-        kind: Annotated[str, Form()] = "",
-        client_id: Annotated[str, Form()] = "",
-        client_secret: Annotated[str, Form()] = "",
-        issuer_url: Annotated[str, Form()] = "",
-        scopes: Annotated[str, Form()] = "",
-        auto_register: Annotated[bool, Form()] = False,
-        default_admin: Annotated[bool, Form()] = False,
-        enabled: Annotated[bool, Form()] = False,
-    ) -> HTMLResponse:
-        if not admin.is_admin:
-            raise HTTPException(403)
-        async with session_scope() as s:
-            row = await s.get(OAuthProviderRow, provider_id)
-            if row is None:
-                raise HTTPException(404)
-            if display_name:
-                row.display_name = display_name.strip()
-            if kind:
-                try:
-                    row.kind = OAuthProviderKind(kind)
-                except ValueError:
-                    pass
-            if client_id:
-                row.client_id = client_id.strip()
-            # Only overwrite the secret if a new one was actually entered.
-            if client_secret and client_secret != "__unchanged__":
-                row.client_secret = client_secret
-            if issuer_url:
-                row.issuer_url = issuer_url.strip()
-            if scopes:
-                row.scopes = scopes.strip()
-            row.auto_register = auto_register
-            row.default_admin = default_admin
-            row.enabled = enabled
-        await oidc_registry.reload()
-        return HTMLResponse(
-            '<span class="text-emerald-300 text-xs">saved</span>'
-            "<script>htmx.trigger(document.body, 'sso:refresh')</script>"
-        )
-
-    # ----- admin: delete provider --------------------------------------
-
-    @router.post("/settings/sso/{provider_id}/delete", response_class=HTMLResponse)
-    async def settings_sso_delete(
-        provider_id: int,
-        admin: Annotated[User, Depends(current_user)],
-    ) -> HTMLResponse:
-        if not admin.is_admin:
-            raise HTTPException(403)
-        async with session_scope() as s:
-            row = await s.get(OAuthProviderRow, provider_id)
-            if row is None:
-                raise HTTPException(404)
-            await s.delete(row)
-        await oidc_registry.reload()
-        return HTMLResponse(
-            '<span class="text-emerald-300 text-xs">deleted</span>'
-            "<script>htmx.trigger(document.body, 'sso:refresh')</script>"
-        )
+            token = await start_session(session, request, user, settings)
+            log.info("oidc.login.ok", provider=provider.name, username=user.username)
+        response = RedirectResponse(attempt.next_url or "/", status_code=303)
+        response.delete_cookie(STATE_COOKIE, path="/auth/oidc")
+        set_session_cookie(response, request, token, settings)
+        return response
 
     return router
+
+
+def _back_to_login(reason: str) -> RedirectResponse:
+    return RedirectResponse("/login?error=" + reason, status_code=303)
+
+
+async def _take_attempt(request: Request, state: str | None) -> OAuthState | None:
+    """Look up an attempt this browser started. It works once."""
+    if not state or not hmac.compare_digest(
+        request.cookies.get(STATE_COOKIE, "").encode(), state.encode()
+    ):
+        return None
+    async with session_scope() as session:
+        row = await session.get(OAuthState, state)
+        if row is None:
+            return None
+        await session.delete(row)
+    created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=UTC)
+    return row if _now() - created <= OIDC_STATE_TTL else None
+
+
+async def _find(
+    session: AsyncSession, provider: BaseOIDCProvider, identity: OIDCIdentity
+) -> User | None:
+    user: User | None = await session.scalar(
+        select(User).where(
+            User.oidc_subject == identity.subject, User.oidc_issuer == identity.issuer
+        )
+    )
+    if user is None:
+        # Connected before issuers were recorded, or the provider has moved since.
+        user = await session.scalar(
+            select(User).where(
+                User.oidc_subject == identity.subject,
+                User.oidc_issuer == "",
+                User.oidc_provider == provider.name,
+            )
+        )
+    return user
+
+
+async def _connect(
+    session: AsyncSession,
+    user_id: int,
+    owner: User | None,
+    provider: BaseOIDCProvider,
+    identity: OIDCIdentity,
+) -> RedirectResponse:
+    if owner is not None and owner.id != user_id:
+        return RedirectResponse("/settings/account?sso=used", status_code=303)
+    user = await session.get(User, user_id)
+    # Connecting needs a password, also when it was started before that was so.
+    if user is None or user.is_disabled or not user.password_hash:
+        return RedirectResponse("/settings/account?sso=failed", status_code=303)
+    user.oidc_provider = provider.name
+    user.oidc_issuer = identity.issuer
+    user.oidc_subject = identity.subject
+    log.info("oidc.connected", provider=provider.name, username=user.username)
+    return RedirectResponse("/settings/account?sso=connected", status_code=303)
+
+
+async def _join(
+    session: AsyncSession, provider: BaseOIDCProvider, identity: OIDCIdentity
+) -> tuple[User | None, str]:
+    same_person = [User.username == identity.username]
+    if identity.email:
+        same_person.append(User.email == identity.email)
+    if await session.scalar(select(User.id).where(or_(*same_person)).limit(1)) is not None:
+        log.warning("oidc.join.name_taken", username=identity.username)
+        return None, "sso_not_connected"
+    if not provider.auto_register:
+        return None, "sso_no_account"
+    try:
+        username = clean_username(identity.username)
+    except ValueError as exc:
+        log.warning("oidc.join.bad_name", provider=provider.name, error=str(exc))
+        return None, "sso_bad_name"
+    user = User(
+        username=username,
+        display_name=identity.display_name,
+        email=identity.email,
+        source=UserSource.OIDC,
+        oidc_provider=provider.name,
+        oidc_issuer=identity.issuer,
+        oidc_subject=identity.subject,
+        is_admin=provider.default_admin,
+    )
+    session.add(user)
+    await session.flush()
+    log.info("oidc.user.joined", username=user.username)
+    return user, ""
+
+
+def require_provider(name: str) -> BaseOIDCProvider:
+    provider = oidc_registry.get(name)
+    if provider is None:
+        raise HTTPException(404, "That sign-in service is switched off.")
+    return provider
 
 
 # ---------------------------------------------------------------------------
@@ -432,6 +275,6 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
 
 async def purge_expired_states() -> int:
     cutoff = _now() - OIDC_STATE_TTL
-    async with session_scope() as s:
-        res = await s.execute(delete(OAuthState).where(OAuthState.created_at < cutoff))
-        return int(res.rowcount or 0)
+    async with session_scope() as session:
+        result = await session.execute(delete(OAuthState).where(OAuthState.created_at < cutoff))
+        return int(result.rowcount or 0)  # type: ignore[attr-defined]

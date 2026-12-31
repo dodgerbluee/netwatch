@@ -10,7 +10,7 @@ A long-running service that:
    - flagged MAC                -> block + critical notify
 4. Publishes everything to Home Assistant via MQTT discovery so HA gets
    sensors, binary sensors, and actionable notification buttons for free.
-5. Exposes a small htmx web UI on :8099 for human review/maintenance.
+5. Exposes a small web UI on :8099 for human review/maintenance.
 
 The package is small enough to read end-to-end; entrypoints live in
 `netwatch.main`.
