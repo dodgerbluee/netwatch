@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 
 from netwatch.auth.access import can_sign_in, keep_an_admin
-from netwatch.auth.guard import current_user, require_admin
+from netwatch.auth.guard import confirm_password, current_user, require_admin
 from netwatch.auth.oidc import registry as oidc_registry
 from netwatch.auth.oidc.discovery import fetch_discovery, invalidate_cache
 from netwatch.auth.oidc_routes import callback_url
@@ -46,11 +46,14 @@ class UserForm(BaseModel):
     password: str = ""
     is_admin: bool = False
     is_disabled: bool = False
+    # The acting admin's own. Needed to make an admin or to reset someone's password.
+    current_password: str = ""
 
 
 class InviteForm(BaseModel):
     note: str = Field(default="", max_length=128)
     is_admin: bool = False
+    current_password: str = ""
 
 
 class SignInForm(BaseModel):
@@ -70,6 +73,7 @@ class ProviderForm(BaseModel):
     enabled: bool = True
     auto_register: bool = False
     default_admin: bool = False
+    current_password: str = ""
 
 
 class Issuer(BaseModel):
@@ -105,14 +109,17 @@ def build_router(settings: Settings) -> APIRouter:
         ]
 
     @router.post("/users", status_code=201)
-    async def add_user(body: UserForm) -> dict[str, bool]:
-        username, new_hash = new_username(body.username), await checked_hash(body.password)
+    async def add_user(body: UserForm, request: Request) -> dict[str, bool]:
+        username, email = new_username(body.username), clean_email(body.email)
+        if body.is_admin:
+            await confirm_password(request, body.current_password)
+        new_hash = await checked_hash(body.password)
         async with session_scope() as session:
             session.add(
                 User(
                     username=username,
                     display_name=body.display_name.strip(),
-                    email=clean_email(body.email),
+                    email=email,
                     source=UserSource.LOCAL,
                     password_hash=new_hash,
                     is_admin=body.is_admin,
@@ -125,15 +132,22 @@ def build_router(settings: Settings) -> APIRouter:
     @router.put("/users/{user_id}")
     async def edit_user(user_id: int, body: UserForm, request: Request) -> dict[str, bool]:
         email = clean_email(body.email)
+        mine = user_id == current_user(request).id
+        async with session_scope() as session:
+            user = await load_user(session, user_id)
+        username = new_username(body.username, user.username)
+        if mine and (body.password or (username, email) != (user.username, user.email)):
+            raise HTTPException(
+                400, "Change your own username, email and password in Settings, under Account."
+            )
+        confirmed = bool(body.password or (body.is_admin and not user.is_admin))
+        if confirmed:
+            await confirm_password(request, body.current_password)
         new_hash = await checked_hash(body.password) if body.password else ""
         async with session_scope() as session:
             user = await load_user(session, user_id)
-            username = new_username(body.username, user.username)
-            mine = user_id == current_user(request).id
-            if mine and (new_hash or (username, email) != (user.username, user.email)):
-                raise HTTPException(
-                    400, "Change your own username, email and password in Settings, under Account."
-                )
+            if body.is_admin and not user.is_admin and not confirmed:
+                raise HTTPException(409, "Someone else just changed this person. Try again.")
             if user.is_admin and (body.is_disabled or not body.is_admin):
                 await keep_an_admin(session, leaving=user)
             ends_sessions = bool(new_hash or body.is_disabled or body.is_admin != user.is_admin)
@@ -199,9 +213,12 @@ def build_router(settings: Settings) -> APIRouter:
         return {"ok": True}
 
     @router.post("/providers", status_code=201)
-    async def add_provider(body: ProviderForm) -> dict[str, bool]:
+    async def add_provider(body: ProviderForm, request: Request) -> dict[str, bool]:
         if not body.client_secret:
             raise HTTPException(400, "Enter the client secret.")
+        values = _provider_values(body)
+        if _makes_admins(body):
+            await confirm_password(request, body.current_password)
         async with session_scope() as session:
             taken = set((await session.scalars(select(OAuthProvider.name))).all())
             slug = re.sub(r"[^a-z0-9]+", "-", body.display_name.lower()).strip("-")[:56] or "sso"
@@ -212,7 +229,7 @@ def build_router(settings: Settings) -> APIRouter:
                 OAuthProvider(
                     name=name,
                     kind=OAuthProviderKind.GENERIC_OIDC,
-                    **_provider_values(body),
+                    **values,
                     client_secret=settings.secret_box.seal(body.client_secret),
                 )
             )
@@ -220,11 +237,19 @@ def build_router(settings: Settings) -> APIRouter:
         return {"ok": True}
 
     @router.put("/providers/{provider_id}")
-    async def edit_provider(provider_id: int, body: ProviderForm) -> dict[str, bool]:
+    async def edit_provider(
+        provider_id: int, body: ProviderForm, request: Request
+    ) -> dict[str, bool]:
         values = _provider_values(body)
         async with session_scope() as session:
+            confirmed = _starts_making_admins(body, await _provider(session, provider_id))
+        if confirmed:
+            await confirm_password(request, body.current_password)
+        async with session_scope() as session:
             row = await _provider(session, provider_id)
-            moved = row.issuer_url.rstrip("/") != values["issuer_url"].rstrip("/")
+            if _starts_making_admins(body, row) and not confirmed:
+                raise HTTPException(409, "Someone else just changed this provider. Try again.")
+            moved = _moved(body, row)
             if moved and not body.client_secret:
                 raise HTTPException(400, "The address changed, so enter the client secret again.")
             if not body.client_secret and _unreadable(settings, row):
@@ -315,6 +340,8 @@ def build_router(settings: Settings) -> APIRouter:
 
     @router.post("/invites", status_code=201)
     async def invite(body: InviteForm, request: Request) -> dict[str, str]:
+        if body.is_admin:
+            await confirm_password(request, body.current_password)
         token = secrets.token_urlsafe(32)
         async with session_scope() as session:
             session.add(
@@ -349,12 +376,25 @@ def build_router(settings: Settings) -> APIRouter:
 
 
 def _provider_values(body: ProviderForm) -> dict[str, Any]:
-    return body.model_dump(exclude={"client_secret"}) | {
+    return body.model_dump(exclude={"client_secret", "current_password"}) | {
         "display_name": body.display_name.strip(),
         "issuer_url": _address(body.issuer_url),
         "client_id": body.client_id.strip(),
         "scopes": body.scopes.strip() or "openid,profile,email",
     }
+
+
+def _moved(body: ProviderForm, row: OAuthProvider) -> bool:
+    return row.issuer_url.rstrip("/") != body.issuer_url.strip().rstrip("/")
+
+
+def _makes_admins(provider: ProviderForm | OAuthProvider) -> bool:
+    """Whoever controls such a service can make an account that is an admin."""
+    return provider.enabled and provider.auto_register and provider.default_admin
+
+
+def _starts_making_admins(body: ProviderForm, row: OAuthProvider) -> bool:
+    return _makes_admins(body) and (not _makes_admins(row) or _moved(body, row))
 
 
 def _unreadable(settings: Settings, row: OAuthProvider) -> bool:

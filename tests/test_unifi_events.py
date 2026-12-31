@@ -13,7 +13,7 @@ def test_normalize_wireless_connect():
             "user": "AA:BB:CC:11:22:33",
             "ssid": "Upstairs",
             "ap": "cc:dd:ee:00:11:22",
-            "ip": "10.20.0.5",
+            "ip": "192.0.2.20",
             "hostname": "AlexPhone",
             "oui": "Apple",
             "rssi": -45,
@@ -62,10 +62,10 @@ def test_normalize_handles_modern_sta_join_form():
             "mac": "AA:BB:CC:11:22:33",
             "essid": "Gadgets",
             "ap_mac": "cc:dd:ee:00:11:22",
-            "ipAddress": "10.50.0.7",
+            "ipAddress": "192.0.2.50",
         }
     )
     assert evt is not None
     assert evt.event == SightingEvent.CONNECTED
     assert evt.ssid == "Gadgets"
-    assert evt.ip == "10.50.0.7"
+    assert evt.ip == "192.0.2.50"

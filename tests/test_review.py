@@ -134,7 +134,7 @@ async def test_an_invite_works_once_and_expires(app):
         assert (await guest.get(link)).status_code == 404
         assert (await guest.post(link, data=form | {"username": "two"})).status_code == 404
 
-        link = await invite(is_admin=True)
+        link = await invite(is_admin=True, current_password=PASSWORD)
         async with session_scope() as session:
             expires = await session.scalar(select(Invite.expires_at))
             assert 6.9 < (expires - expires.utcnow()).total_seconds() / 86400 <= 7
@@ -562,12 +562,12 @@ async def test_an_invite_ends_with_its_makers_rights(app, end):
     await change("viewer", is_admin=True)
     maker = await user_id("viewer")
     where = f"/api/ui/admin/users/{maker}"
-    body = {"username": "viewer", "is_admin": True}
+    body, proof = {"username": "viewer", "is_admin": True}, {"current_password": PASSWORD}
     form = {"username": "back", "password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD}
     async with browser(app) as admin, browser(app) as member, browser(app) as guest:
         await login(admin, "admin")
         await login(member, "viewer")
-        link = (await member.post("/api/ui/admin/invites", json={"is_admin": True})).json()["url"]
+        link = (await member.post("/api/ui/admin/invites", json=body | proof)).json()["url"]
         kept = (await admin.post("/api/ui/admin/invites", json={})).json()["url"]
         made = (await admin.get("/api/ui/admin/invites")).json()
         assert [row["created_by"] for row in made] == ["viewer", "admin"]
@@ -579,10 +579,11 @@ async def test_an_invite_ends_with_its_makers_rights(app, end):
         elif end == "delete":
             assert (await admin.delete(where)).is_success
         elif end == "password":
-            assert (await admin.put(where, json=body | {"password": NEW_PASSWORD})).is_success
+            assert (
+                await admin.put(where, json=body | proof | {"password": NEW_PASSWORD})
+            ).is_success
         elif end == "leave":
-            confirm = {"current_password": PASSWORD}
-            gone = await member.request("DELETE", "/api/ui/account", json=confirm)
+            gone = await member.request("DELETE", "/api/ui/account", json=proof)
             assert gone.is_success
         else:  # Changed behind Netwatch's back: the invite is still there, and still refused.
             await change("viewer", is_admin=False)
@@ -602,7 +603,7 @@ async def test_an_unfinished_connection_ends_with_the_sessions(app, sso):
         url = "/api/ui/account/sso/home"
         assert (await client.post(url, json={"current_password": PASSWORD})).is_success
         where = f"/api/ui/admin/users/{await user_id('viewer')}"
-        body = {"username": "viewer", "password": NEW_PASSWORD}
+        body = {"username": "viewer", "password": NEW_PASSWORD, "current_password": PASSWORD}
         assert (await admin.put(where, json=body)).is_success
         await client.get("/auth/oidc/callback?code=c&state=st")
         assert (await person("viewer")).oidc_subject == ""
@@ -815,6 +816,7 @@ async def test_an_admin_without_a_password_can_get_one(app, sso, monkeypatch, wa
             await login(other, "viewer")
             where = f"/api/ui/admin/users/{await user_id('admin')}"
             body = {"username": "admin", "is_admin": True, "password": NEW_PASSWORD}
+            body["current_password"] = PASSWORD
             assert (await other.put(where, json=body)).is_success
     else:
         monkeypatch.setattr("sys.stdin", io.StringIO(NEW_PASSWORD + "\n"))

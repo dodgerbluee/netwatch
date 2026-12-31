@@ -90,7 +90,7 @@ async def test_the_last_administrator_stays(app):
         )
         assert gone.status_code == 409
         other = await user_id("viewer")
-        promote = {"username": "viewer", "is_admin": True}
+        promote = {"username": "viewer", "is_admin": True, "current_password": PASSWORD}
         assert (await client.put(f"/api/ui/admin/users/{other}", json=promote)).is_success
         assert (await client.put(url, json={"username": "admin"})).is_success
 
@@ -100,7 +100,7 @@ async def test_admin_password_reset_ends_sessions(app):
     async with browser(app) as viewer, browser(app) as admin:
         await login(viewer, "viewer")
         await login(admin, "admin")
-        json = {"username": "viewer", "password": "short"}
+        json = {"username": "viewer", "password": "short", "current_password": PASSWORD}
         url = f"/api/ui/admin/users/{other}"
         assert (await admin.put(url, json=json)).status_code == 400
         assert (await admin.put(url, json=json | {"password": NEW_PASSWORD})).is_success
