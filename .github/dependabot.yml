@@ -1,25 +1,64 @@
 version: 2
 
-# One pull request a month with every update. Security updates arrive on their own.
-multi-ecosystem-groups:
-  monthly:
-    schedule:
-      interval: monthly
-
+# Small updates arrive together each month and merge themselves once CI passes. Major
+# versions get their own pull request and wait for a person. Security fixes arrive at
+# once; new releases wait a week, in case one turns out to be bad.
 updates:
   - package-ecosystem: pip
     directory: /
-    patterns: ['*']
-    multi-ecosystem-group: monthly
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      small:
+        patterns: ['*']
+        update-types: [minor, patch]
+      security:
+        applies-to: security-updates
+        patterns: ['*']
+        update-types: [minor, patch]
   - package-ecosystem: npm
     directory: /frontend
-    patterns: ['*']
-    multi-ecosystem-group: monthly
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      # Angular's packages only work at matching versions.
+      angular:
+        patterns: ['@angular/*', '@angular-devkit/*']
+      small:
+        patterns: ['*']
+        update-types: [minor, patch]
+      security:
+        applies-to: security-updates
+        patterns: ['*']
+        update-types: [minor, patch]
+    ignore:
+      # Each Angular version supports a narrow range of TypeScript.
+      - dependency-name: typescript
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
   - package-ecosystem: docker
     directory: /
-    patterns: ['*']
-    multi-ecosystem-group: monthly
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      small:
+        patterns: ['*']
+        update-types: [minor, patch]
+      security:
+        applies-to: security-updates
+        patterns: ['*']
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: /
-    patterns: ['*']
-    multi-ecosystem-group: monthly
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']
