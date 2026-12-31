@@ -277,7 +277,7 @@ class UnifiClient:
                 log.info("unifi.ws.connecting", url=ws_url)
                 async with websockets.connect(
                     ws_url,
-                    extra_headers=self._ws_headers(),
+                    additional_headers=self._ws_headers(),
                     ssl=ssl_ctx if ws_url.startswith("wss://") else None,
                     ping_interval=25,
                     ping_timeout=20,
