@@ -31,12 +31,8 @@ async def person(username):
 
 
 def test_only_a_release_number_is_shown():
-    assert resolve("1.4.2", "0.2.2-dev") == "1.4.2"
-    assert resolve("v1.4.2", "0.2.2-dev") == "1.4.2"
-    assert resolve("dev", "0.2.2-dev") == "dev"
-    assert resolve("", "0.2.2-dev") == "dev"
-    # Images promoted before the workflows pass VERSION carry it in the source.
-    assert resolve("dev", "0.2.2") == "0.2.2"
+    assert resolve("1.4.2") == resolve("v1.4.2") == "1.4.2"
+    assert resolve("dev") == resolve("") == "dev"
 
 
 # ----- requests from other sites --------------------------------------------
