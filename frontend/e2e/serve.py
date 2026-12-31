@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import uvicorn
 from fastapi import FastAPI
+from oidc_fixture import serve_in_background
 from unifi_fixture import Controller
 
 from netwatch.auth.passwords import hash_password
@@ -141,6 +142,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 if __name__ == "__main__":
+    port = int(os.environ.get("NETWATCH_UI_PORT", "18099"))
+    serve_in_background(port + 1)
     with TemporaryDirectory(prefix="netwatch-ui-test-") as directory:
         boot = BootSettings(_env_file=None, data_dir=Path(directory))  # type: ignore[call-arg]
         app = create_app(settings=Settings(boot=boot), lifespan=lifespan)
@@ -154,4 +157,4 @@ if __name__ == "__main__":
                 "commands": controller.commands,
             }
 
-        uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("NETWATCH_UI_PORT", "18099")))
+        uvicorn.run(app, host="127.0.0.1", port=port)
