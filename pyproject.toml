@@ -31,7 +31,7 @@ dependencies = [
     "aiomqtt >=2.3,<3",
 
     # auth
-    "argon2-cffi >=23.1,<26",
+    "argon2-cffi >=25.1.0,<26",
     "cryptography >=43",
     "authlib >=1.3,<2",
 
