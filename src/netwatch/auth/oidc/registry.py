@@ -40,10 +40,8 @@ async def reload() -> None:
         for row in rows:
             try:
                 new[row.name] = build_provider(row)
-            except Exception as exc:  # noqa: BLE001
-                log.warning(
-                    "oidc.provider.invalid", name=row.name, error=repr(exc)
-                )
+            except Exception as exc:
+                log.warning("oidc.provider.invalid", name=row.name, error=repr(exc))
 
         # Invalidate discovery cache for any issuer that disappeared or changed.
         old_issuers = {p.issuer_url for p in _providers.values()}

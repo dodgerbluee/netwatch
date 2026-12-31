@@ -12,7 +12,6 @@ from typing import Any
 
 import structlog
 
-
 _configured = False
 
 
@@ -23,7 +22,7 @@ def configure_logging(level: str = "INFO") -> None:
     Guarded to run only once even if called multiple times.
     """
 
-    global _configured  # noqa: PLW0603
+    global _configured
     if _configured:
         return
     _configured = True
@@ -80,4 +79,5 @@ def configure_logging(level: str = "INFO") -> None:
 
 
 def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:
-    return structlog.get_logger(name)
+    logger: structlog.stdlib.BoundLogger = structlog.get_logger(name)
+    return logger

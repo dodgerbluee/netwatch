@@ -6,6 +6,8 @@ Subsequent startups detect existing rows and skip.
 
 from __future__ import annotations
 
+from typing import Any
+
 from netwatch.db.repository import list_policies, upsert_policy
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
@@ -14,7 +16,7 @@ log = get_logger(__name__)
 
 
 # Maps real SSID -> policy. Order matters only for human readability.
-DEFAULT_POLICIES: list[dict] = [
+DEFAULT_POLICIES: list[dict[str, Any]] = [
     {
         "ssid": "thingernet",
         "internal_name": "IoT",
@@ -49,9 +51,7 @@ DEFAULT_POLICIES: list[dict] = [
         "allow_kinds": [],
         "allow_owners": [],
         "auto_block_unknown": True,
-        "description": (
-            "Guest WiFi. Treat the same as everything else — nobody pre-approved."
-        ),
+        "description": ("Guest WiFi. Treat the same as everything else — nobody pre-approved."),
     },
     {
         "ssid": "kidnapped bandwidth",

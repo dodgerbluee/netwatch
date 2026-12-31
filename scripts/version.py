@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Version helper for the release workflows. Standard library only.
 
-    version.py next                    print the next dev version, or nothing if
-                                       there are no new commits since the last one
-    version.py latest-dev              print the version of the newest dev tag
-    version.py set X.Y.Z[-dev]         write the version into the source tree
+version.py next                    print the next dev version, or nothing if
+                                   there are no new commits since the last one
+version.py latest-dev              print the version of the newest dev tag
+version.py set X.Y.Z[-dev]         write the version into the source tree
 """
 
 from __future__ import annotations
@@ -25,7 +25,10 @@ Version = tuple[int, int, int]
 def git(*args: str) -> str:
     return subprocess.run(  # noqa: S603
         ["git", *args],  # noqa: S607
-        cwd=ROOT, check=True, capture_output=True, text=True,
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
     ).stdout
 
 

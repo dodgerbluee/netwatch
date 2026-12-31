@@ -14,6 +14,7 @@ changes, individual tasks can be restarted.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
@@ -57,9 +58,7 @@ class Supervisor:
         *,
         config_guard: ConfigGuard = _always,
     ) -> None:
-        self._tasks.append(
-            _SupervisedTask(name=name, factory=factory, config_guard=config_guard)
-        )
+        self._tasks.append(_SupervisedTask(name=name, factory=factory, config_guard=config_guard))
 
     # ----- lifecycle -----------------------------------------------------
 
@@ -114,10 +113,8 @@ class Supervisor:
                 continue
             if t.task and not t.task.done():
                 t.task.cancel()
-                try:
+                with contextlib.suppress(TimeoutError, asyncio.CancelledError):
                     await asyncio.wait_for(t.task, timeout=5)
-                except (TimeoutError, asyncio.CancelledError):
-                    pass
             self._start_task(t)
             return
 
@@ -136,7 +133,7 @@ class Supervisor:
                 return
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 log.warning(
                     "task.crashed",
                     task=t.name,
@@ -165,5 +162,5 @@ async def _run_oidc_state_purge(_settings: Settings) -> None:
             n = await purge_expired_states()
             if n:
                 log.info("oidc.state.purged", count=n)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("oidc.state.purge.failed", error=repr(exc))

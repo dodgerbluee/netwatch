@@ -71,10 +71,14 @@ async def change_access(
                 device.denied_ssids = sorted(denied)
                 allowed = [value for value in allowed if value != ssid]
                 device.allowed_ssids = allowed
-            elif implicitly_approve:
+            elif (
                 # The existing HA one-tap recovery explicitly trusts the MAC.
-                if not allowed and device.last_ssid and device.last_ssid not in denied:
-                    allowed = [device.last_ssid]
+                implicitly_approve
+                and not allowed
+                and device.last_ssid
+                and device.last_ssid not in denied
+            ):
+                allowed = [device.last_ssid]
             restricted = denied | {
                 policy.ssid
                 for policy in policies

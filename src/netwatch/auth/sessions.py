@@ -11,7 +11,7 @@ from __future__ import annotations
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from netwatch.db.models import Session, User
@@ -50,9 +50,7 @@ async def create_session(
     return row
 
 
-async def get_active_session(
-    session: AsyncSession, token: str
-) -> tuple[Session, User] | None:
+async def get_active_session(session: AsyncSession, token: str) -> tuple[Session, User] | None:
     """Lookup by token. Returns (session, user) or None.
 
     Touches `last_seen_at` for active sessions so the UI can show

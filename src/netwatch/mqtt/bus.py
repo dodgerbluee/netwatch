@@ -8,6 +8,7 @@ broker, and lets a future module (e.g., OPNsense sync) hook in too.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -54,10 +55,8 @@ async def publish_decision(
     try:
         _queue.put_nowait(de)
     except asyncio.QueueFull:
-        try:
+        with contextlib.suppress(asyncio.QueueEmpty):
             _ = _queue.get_nowait()
-        except asyncio.QueueEmpty:
-            pass
         _queue.put_nowait(de)
 
 

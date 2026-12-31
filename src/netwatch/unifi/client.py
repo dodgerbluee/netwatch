@@ -78,9 +78,7 @@ class UnifiClient:
             },
         )
         if resp.status_code != 200:
-            raise UnifiAuthError(
-                f"UniFi login failed ({resp.status_code}): {resp.text[:200]}"
-            )
+            raise UnifiAuthError(f"UniFi login failed ({resp.status_code}): {resp.text[:200]}")
         # UDM-Pro requires the CSRF token on subsequent state-changing calls.
         self._csrf = resp.headers.get("X-CSRF-Token") or resp.headers.get("x-csrf-token")
         log.info("unifi.login.ok", host=self._settings.host)
@@ -102,9 +100,7 @@ class UnifiClient:
     async def list_known_clients(self) -> list[dict[str, Any]]:
         """All ever-known clients (UniFi-side identity DB)."""
 
-        data = await self._get(
-            f"/proxy/network/api/s/{self._settings.site}/rest/user"
-        )
+        data = await self._get(f"/proxy/network/api/s/{self._settings.site}/rest/user")
         return list(data.get("data", []))
 
     # ----- REST: rename --------------------------------------------------
@@ -129,9 +125,7 @@ class UnifiClient:
     # ----- REST: WLAN MAC filtering --------------------------------------
 
     async def list_wlans(self) -> list[dict[str, Any]]:
-        data = await self._get(
-            f"/proxy/network/api/s/{self._settings.site}/rest/wlanconf"
-        )
+        data = await self._get(f"/proxy/network/api/s/{self._settings.site}/rest/wlanconf")
         return list(data.get("data", []))
 
     async def _update_wlan_deny_list(
@@ -152,8 +146,13 @@ class UnifiClient:
         )
 
     async def enforce_ssid_restrictions(
-        self, mac: str, denied_ssids: set[str], *, only_ssid: str | None = None,
-        required_allow: set[str] | None = None, required_deny: set[str] | None = None,
+        self,
+        mac: str,
+        denied_ssids: set[str],
+        *,
+        only_ssid: str | None = None,
+        required_allow: set[str] | None = None,
+        required_deny: set[str] | None = None,
     ) -> None:
         """Reconcile one MAC while preserving other entries and manual allow-lists."""
         mac = normalize_mac(mac)
@@ -176,7 +175,8 @@ class UnifiClient:
             deny = name in denied_ssids
             if policy == "allow":
                 conflict = (
-                    deny and (only_ssid is not None or name in (required_deny or set()))
+                    deny
+                    and (only_ssid is not None or name in (required_deny or set()))
                     and (not enabled or present)
                 ) or (not deny and name in (required_allow or set()) and enabled and not present)
                 if conflict:
@@ -291,7 +291,7 @@ class UnifiClient:
                 # Iteration simply ends when the controller closes cleanly
                 # (e.g. a restart). That is still a disconnect.
                 log.warning("unifi.ws.closed", retry_in=backoff)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 log.warning("unifi.ws.failed", error=repr(exc), retry_in=backoff)
             needs_login = True
             await asyncio.sleep(backoff)
@@ -300,9 +300,7 @@ class UnifiClient:
     def _ws_headers(self) -> dict[str, str]:
         """The WS handshake needs the cookies httpx got from the login call."""
         assert self._client is not None
-        headers = {
-            "Cookie": "; ".join(f"{c.name}={c.value}" for c in self._client.cookies.jar)
-        }
+        headers = {"Cookie": "; ".join(f"{c.name}={c.value}" for c in self._client.cookies.jar)}
         if self._csrf:
             headers["X-CSRF-Token"] = self._csrf
         return headers
@@ -348,7 +346,6 @@ class UnifiClient:
             log.warning("unifi.post.failed", path=path, status=resp.status_code, error=str(exc))
             return False
         return True
-
 
     @staticmethod
     def _network_payload(response: httpx.Response) -> dict[str, Any]:
