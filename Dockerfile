@@ -21,12 +21,13 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml README.md LICENSE NOTICE ./
+COPY pyproject.toml requirements.txt README.md LICENSE NOTICE ./
 COPY src ./src
 COPY --from=frontend /build/src/netwatch/web/static/frontend ./src/netwatch/web/static/frontend
 
 RUN pip install --upgrade pip build \
-    && pip wheel --wheel-dir /wheels .
+    && pip wheel --wheel-dir /wheels -r requirements.txt \
+    && pip wheel --no-deps --wheel-dir /wheels .
 
 # ----- runtime -----------------------------------------------------------
 FROM python:3.15-slim-bookworm AS runtime
