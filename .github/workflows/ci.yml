@@ -61,14 +61,17 @@ jobs:
           fail-on-severity: high
 
   workflows:
-    uses: dodgerbluee/workflows/.github/workflows/lint-workflows.yml@v1
+    uses: dodgerbluee/workflows/.github/workflows/lint-workflows.yml@v2
 
   image:
     needs: check
     permissions:
       contents: read
       packages: write
-    uses: dodgerbluee/workflows/.github/workflows/image.yml@v1
+      id-token: write
+      attestations: write
+      security-events: write
+    uses: dodgerbluee/workflows/.github/workflows/image.yml@v2
     with:
       port: 8099
       health-path: /readyz
