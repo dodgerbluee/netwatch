@@ -32,9 +32,7 @@ async def controller_entry(client: UnifiClient) -> UnifiClient:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await init_db(app.state.settings)
     app.state.settings.unifi = UniFiConfig(
-        host="http://controller.test",
-        username="test",
-        password="fixture",  # noqa: S106
+        host="http://controller.test", username="test", password="fixture"  # noqa: S106
     )
     for index in range(1, 5):
         mac = f"02:00:00:00:00:{index:02d}"

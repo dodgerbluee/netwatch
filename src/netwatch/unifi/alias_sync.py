@@ -19,8 +19,8 @@ from netwatch.db.repository import sync_unifi_alias
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
 from netwatch.mac import normalize_mac
-from netwatch.policy.access import access_lock
 from netwatch.unifi.client import UnifiClient, observed_block_states
+from netwatch.policy.access import access_lock
 
 log = get_logger(__name__)
 
@@ -72,9 +72,7 @@ async def _full_sync(settings: Settings) -> SyncResult:
     active_macs = {normalize_mac(c.get("mac") or "") for c in active_clients if c.get("mac")}
     block_states = observed_block_states(known_clients)
     blocked_macs = {mac for mac, blocked in block_states.items() if blocked}
-    log.debug(
-        "unifi.sync.blocked_from_unifi", count=len(blocked_macs), macs=list(blocked_macs)[:10]
-    )
+    log.debug("unifi.sync.blocked_from_unifi", count=len(blocked_macs), macs=list(blocked_macs)[:10])
 
     result = SyncResult(
         fetched=len(known_clients),

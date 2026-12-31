@@ -35,7 +35,6 @@ async def run_mqtt_bridge(settings: Settings) -> None:
     discovery = mqtt_cfg.discovery_prefix
     # Unique client ID to avoid broker kicking us on ID collision.
     import uuid
-
     client_id = f"{mqtt_cfg.client_id}-{uuid.uuid4().hex[:8]}"
 
     while True:
@@ -61,7 +60,9 @@ async def run_mqtt_bridge(settings: Settings) -> None:
                 await _publish_discovery(client, base, discovery, base_url)
 
                 # 2. Set status online.
-                await client.publish(_topic(base, "status"), b"running", qos=1, retain=True)
+                await client.publish(
+                    _topic(base, "status"), b"running", qos=1, retain=True
+                )
 
                 # 3. Replace stale retained alert payloads with valid JSON so
                 # HA automations that read payload_json.verdict evaluate false
@@ -90,7 +91,9 @@ async def run_mqtt_bridge(settings: Settings) -> None:
                     qos=1,
                     retain=True,
                 )
-                await client.publish(_topic(base, "alert"), b"off", qos=1, retain=True)
+                await client.publish(
+                    _topic(base, "alert"), b"off", qos=1, retain=True
+                )
 
                 # 4. Publish initial counts.
                 await _publish_counts(client, base)
@@ -132,12 +135,7 @@ async def _publish_discovery(
             ),
         )
     )
-    for status in (
-        DeviceStatus.KNOWN,
-        DeviceStatus.FLAGGED,
-        DeviceStatus.UNAPPROVED,
-        DeviceStatus.BLOCKED,
-    ):
+    for status in (DeviceStatus.KNOWN, DeviceStatus.FLAGGED, DeviceStatus.UNAPPROVED, DeviceStatus.BLOCKED):
         entities.append(
             (
                 f"{discovery}/sensor/netwatch/{status}_count/config",
@@ -191,7 +189,9 @@ async def _publish_discovery(
     )
 
     for topic, payload in entities:
-        await client.publish(topic, json.dumps(payload).encode(), qos=1, retain=True)
+        await client.publish(
+            topic, json.dumps(payload).encode(), qos=1, retain=True
+        )
     log.info("mqtt.discovery.published", count=len(entities))
 
 
@@ -223,7 +223,10 @@ async def _decision_loop(client: aiomqtt.Client, base: str) -> None:
             qos=1,
             retain=True,
         )
-        summary = f"{de.decision.verdict.value}: {device_label} -> {de.event.ssid or '?'}"
+        summary = (
+            f"{de.decision.verdict.value}: {device_label} "
+            f"-> {de.event.ssid or '?'}"
+        )
         await client.publish(
             _topic(base, "last_event/summary"),
             summary.encode(),
@@ -233,7 +236,9 @@ async def _decision_loop(client: aiomqtt.Client, base: str) -> None:
         # Alert binary sensor: on for notify verdicts only. REBLOCK is a
         # handled situation (block re-enforced), not something pending.
         alert_state = "on" if de.decision.verdict in NOTIFY_VERDICTS else "off"
-        await client.publish(_topic(base, "alert"), alert_state.encode(), qos=1, retain=True)
+        await client.publish(
+            _topic(base, "alert"), alert_state.encode(), qos=1, retain=True
+        )
 
         # Fire-once notification event. Non-retained and cooldown-gated by
         # the engine, so automations can trigger on it without replaying
@@ -282,8 +287,7 @@ async def _publish_counts(client: aiomqtt.Client, base: str) -> None:
         for status in DeviceStatus:
             condition = (
                 Device.controller_blocked.is_(True)
-                if status == DeviceStatus.BLOCKED
-                else Device.status == status
+                if status == DeviceStatus.BLOCKED else Device.status == status
             )
             res = await session.execute(select(func.count(Device.mac)).where(condition))
             counts[status] = int(res.scalar_one())
@@ -298,7 +302,9 @@ async def _publish_counts(client: aiomqtt.Client, base: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def _command_loop(client: aiomqtt.Client, base: str, settings: Settings) -> None:
+async def _command_loop(
+    client: aiomqtt.Client, base: str, settings: Settings
+) -> None:
     """Handle incoming `netwatch/cmd/<verb>` messages."""
 
     async for msg in client.messages:
@@ -306,7 +312,7 @@ async def _command_loop(client: aiomqtt.Client, base: str, settings: Settings) -
         try:
             verb = topic.rsplit("/", 1)[-1]
             payload = json.loads(msg.payload.decode() or "{}")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             log.warning("mqtt.cmd.bad_payload", topic=topic, error=repr(exc))
             continue
 
@@ -328,14 +334,9 @@ async def _command_loop(client: aiomqtt.Client, base: str, settings: Settings) -
                 ):
                     raise ValueError("allowed_ssids must be a list of strings")
                 await change_access(
-                    settings,
-                    mac,
-                    "approve",
-                    source="mqtt",
-                    ssids=ssids,
+                    settings, mac, "approve", source="mqtt", ssids=ssids,
                     kind=DeviceKind(payload.get("kind", "personal")),
-                    owner=payload.get("owner", ""),
-                    name=payload.get("name") or "",
+                    owner=payload.get("owner", ""), name=payload.get("name") or "",
                 )
             else:
                 log.warning("mqtt.cmd.unknown", verb=verb)
