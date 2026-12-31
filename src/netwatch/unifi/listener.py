@@ -21,6 +21,7 @@ from typing import Any
 import structlog
 from sqlalchemy import select
 
+from netwatch import health
 from netwatch.config import Settings
 from netwatch.db.models import ConnectionType, Device, SightingEvent
 from netwatch.db.repository import (
@@ -52,6 +53,7 @@ async def run_unifi_listener(settings: Settings) -> None:
 
     async with UnifiClient(settings.unifi) as unifi:
         await _seed_active_clients(unifi, bootstrap_until)
+    health.ok("unifi-listener")
 
     # Pull friendly aliases right after the snapshot so the UI shows good
     # names from the very first page load. Uses its own UniFi session so
@@ -148,7 +150,9 @@ async def _reconcile_loop(
             empty_polls = await _reconcile_once(
                 settings, unifi, engine, bootstrap_until, empty_polls=empty_polls
             )
+            health.ok("unifi-listener")
         except Exception as exc:
+            health.failed("unifi-listener", health.describe(exc))
             log.warning("unifi.reconcile.failed", error=repr(exc))
 
 

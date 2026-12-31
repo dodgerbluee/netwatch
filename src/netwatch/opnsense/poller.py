@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 
+from netwatch import health
 from netwatch.config import Settings
 from netwatch.db.models import ConnectionType, Device, SightingEvent
 from netwatch.db.repository import (
@@ -53,6 +54,7 @@ async def run_opnsense_poller(settings: Settings) -> None:
             async with OPNsenseClient(settings.opnsense) as client:
                 while True:
                     current_macs, hostname_map, ip_map = await _poll_once(client)
+                    health.ok("opnsense-poller")
 
                     new = current_macs - previous_macs
                     for mac in current_macs:
@@ -77,6 +79,7 @@ async def run_opnsense_poller(settings: Settings) -> None:
 
                     await asyncio.sleep(interval)
         except Exception as exc:
+            health.failed("opnsense-poller", health.describe(exc))
             log.warning("opnsense.poll.failed", error=repr(exc))
             await asyncio.sleep(interval)
 

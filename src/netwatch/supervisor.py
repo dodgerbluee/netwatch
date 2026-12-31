@@ -18,7 +18,9 @@ import contextlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
+from netwatch import health
 from netwatch.config import Settings
+from netwatch.health import describe
 from netwatch.logging import get_logger
 
 log = get_logger(__name__)
@@ -88,6 +90,7 @@ class Supervisor:
             self._start_task(t)
 
     def _start_task(self, t: _SupervisedTask) -> None:
+        health.ok(t.name)
         if not t.config_guard(self._settings):
             log.info("task.skipped.no_config", task=t.name)
             return
@@ -134,6 +137,7 @@ class Supervisor:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                health.failed(t.name, describe(exc))
                 log.warning(
                     "task.crashed",
                     task=t.name,

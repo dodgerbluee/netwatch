@@ -11,13 +11,19 @@ in-flight tasks pick up the new state without a container restart.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
 import shutil
+import sqlite3
 from pathlib import Path
 
 from sqlalchemy import text
 
-from netwatch.config import Settings
+from netwatch.config import SECRET_FIELDS, Settings
+from netwatch.db.migrate import LATEST
 from netwatch.logging import get_logger
+from netwatch.secretbox import SecretBox
 
 log = get_logger(__name__)
 
@@ -30,32 +36,46 @@ SQLITE_MAGIC = b"SQLite format 3\x00"
 
 
 async def export_snapshot(settings: Settings, dest: Path) -> Path:
-    """Write a consistent SQLite snapshot to `dest`.
+    """Write a consistent SQLite snapshot to `dest`, which must not exist yet.
 
-    Uses `VACUUM INTO` which:
-      - Reads all committed + WAL data
-      - Writes a single, defragmented .db file at the destination
-      - Doesn't touch the live DB
-      - Doesn't require WAL checkpoint or quiescing writers
+    Uses `VACUUM INTO`, which reads all committed + WAL data into a single
+    defragmented file without touching the live DB or quiescing writers.
+
+    Saved passwords are written in plain text, because the key that encrypts
+    them stays on this machine and the snapshot must also work on another one.
     """
 
     # Defer import to avoid circular dependency.
     from netwatch.db.session import get_engine
 
-    dest = dest.resolve()
-    if dest.exists():
-        dest.unlink()
-    dest.parent.mkdir(parents=True, exist_ok=True)
-
-    engine = get_engine()
-    async with engine.connect() as conn:
-        # VACUUM INTO requires a *new* path that doesn't already exist.
-        # Use parameterized text via bound string literal (SQLite doesn't
-        # allow parameter binding in VACUUM INTO).
-        escaped = str(dest).replace("'", "''")
-        await conn.execute(text(f"VACUUM INTO '{escaped}'"))
-    log.info("db.export.done", dest=str(dest), bytes=dest.stat().st_size)
+    async with get_engine().connect() as conn:
+        await conn.execute(text("VACUUM INTO :dest"), {"dest": str(dest)})
+    await asyncio.to_thread(_make_portable, dest, settings.secret_box)
+    log.info("db.export.done", dest=str(dest))
     return dest
+
+
+def _make_portable(path: Path, box: SecretBox) -> None:
+    def plain(value: str) -> str:
+        try:
+            return box.open(value)
+        except ValueError:
+            return ""
+
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        for key, raw in conn.execute("SELECT key, value FROM app_config").fetchall():
+            values = json.loads(raw)
+            for name in SECRET_FIELDS.get(key, ()):
+                if values.get(name):
+                    values[name] = plain(values[name])
+            conn.execute("UPDATE app_config SET value = ? WHERE key = ?", (json.dumps(values), key))
+        for row_id, secret in conn.execute(
+            "SELECT id, client_secret FROM oauth_providers"
+        ).fetchall():
+            conn.execute(
+                "UPDATE oauth_providers SET client_secret = ? WHERE id = ?",
+                (plain(secret), row_id),
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -70,75 +90,90 @@ def validate_sqlite_file(path: Path) -> None:
     """
 
     if not path.exists():
-        raise ValueError(f"file not found: {path}")
+        raise ValueError("The file is missing.")
     if path.stat().st_size < len(SQLITE_MAGIC):
-        raise ValueError("file too small to be a SQLite database")
+        raise ValueError("That is not a SQLite database.")
     with path.open("rb") as fh:
         header = fh.read(len(SQLITE_MAGIC))
     if header != SQLITE_MAGIC:
-        raise ValueError("not a SQLite 3 database (bad magic header)")
+        raise ValueError("That is not a SQLite database.")
 
 
 async def restore_snapshot(settings: Settings, source: Path) -> None:
     """Replace the live DB with the contents of `source`.
 
-    Steps:
-      1. Validate the source is a real SQLite file.
-      2. Quickly verify it has at least our core tables (so we don't
-         restore an unrelated DB by mistake).
-      3. Dispose the current engine to release file handles + WAL.
-      4. Atomic rename source -> live db path; delete stale -wal / -shm.
-      5. Re-init the engine, which re-applies pragmas and re-opens.
+    The previous database is kept as `netwatch.db.pre-restore`, and comes back
+    if the uploaded one cannot be opened.
     """
 
+    from netwatch.config import MQTTConfig, OPNsenseConfig, UniFiConfig
     from netwatch.db.session import dispose_engine, init_db
 
-    source = source.resolve()
     validate_sqlite_file(source)
     _validate_schema(source)
 
     live = settings.db_path
-    wal = live.with_suffix(live.suffix + "-wal")
-    shm = live.with_suffix(live.suffix + "-shm")
-
     log.info("db.restore.start", source=str(source), live=str(live))
 
-    # 3. Close all SQLAlchemy connections + flush WAL on the live DB.
+    # Close all SQLAlchemy connections + flush WAL on the live DB.
     await dispose_engine()
+    backup = _swap_in(source, live)
 
-    # 4. Atomic swap. shutil.move handles cross-FS gracefully.
-    backup = live.with_suffix(live.suffix + ".pre-restore")
-    if live.exists():
-        live.replace(backup)
-    for stale in (wal, shm):
-        if stale.exists():
-            stale.unlink()
+    # Sections missing from the snapshot must not survive from the old database.
+    settings.unifi = UniFiConfig()
+    settings.mqtt = MQTTConfig()
+    settings.opnsense = OPNsenseConfig()
+    settings.enforcement_enabled = False
+    settings.api_key = ""
     try:
-        shutil.move(str(source), str(live))
-    except Exception:
-        # Roll back: put the original back.
-        if backup.exists():
+        await init_db(settings)
+    except Exception as exc:
+        log.error("db.restore.failed", error=repr(exc))
+        await dispose_engine()
+        if backup is not None:
+            _drop_wal(live)
             backup.replace(live)
-        raise
-    # Keep `backup` around for one cycle as a safety net; cleaned on next restore.
-
-    # 5. Bring the engine back up.
-    await init_db(settings)
+        await init_db(settings)
+        raise ValueError("Netwatch could not open that database. Nothing was replaced.") from exc
     log.info("db.restore.done", live=str(live), backup=str(backup))
 
 
+def _drop_wal(live: Path) -> None:
+    for suffix in ("-wal", "-shm"):
+        live.with_suffix(live.suffix + suffix).unlink(missing_ok=True)
+
+
+def _swap_in(source: Path, live: Path) -> Path | None:
+    backup = live.with_suffix(live.suffix + ".pre-restore") if live.exists() else None
+    if backup is not None:
+        live.replace(backup)
+    _drop_wal(live)
+    try:
+        # shutil.move handles cross-FS gracefully.
+        shutil.move(str(source), str(live))
+    except Exception:
+        if backup is not None:
+            backup.replace(live)
+        raise
+    return backup
+
+
 def _validate_schema(path: Path) -> None:
-    """Open the candidate DB read-only and confirm core tables exist.
+    """Open the candidate DB and confirm core tables exist.
 
     Synchronous sqlite3 stdlib so we don't have to spin up another engine.
     """
 
-    import sqlite3
-
     required = {"devices", "policies", "sightings", "actions"}
-    with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
-        rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        try:
+            rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+        except sqlite3.DatabaseError as exc:
+            raise ValueError("The file is damaged or is not a database.") from exc
     tables = {r[0] for r in rows}
     missing = required - tables
     if missing:
-        raise ValueError(f"uploaded DB is missing required tables: {sorted(missing)}")
+        raise ValueError("That is not a Netwatch database.")
+    if version > LATEST:
+        raise ValueError("That database is from a newer Netwatch. Update Netwatch first.")

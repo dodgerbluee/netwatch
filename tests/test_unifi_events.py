@@ -11,7 +11,7 @@ def test_normalize_wireless_connect():
         {
             "key": "EVT_WU_Connected",
             "user": "AA:BB:CC:11:22:33",
-            "ssid": "home-trusted",
+            "ssid": "Upstairs",
             "ap": "cc:dd:ee:00:11:22",
             "ip": "10.20.0.5",
             "hostname": "ZacIphone",
@@ -22,7 +22,7 @@ def test_normalize_wireless_connect():
     assert evt is not None
     assert evt.mac == "aa:bb:cc:11:22:33"  # lowercased
     assert evt.event == SightingEvent.CONNECTED
-    assert evt.ssid == "home-trusted"
+    assert evt.ssid == "Upstairs"
     assert evt.is_wifi is True
 
 
@@ -31,7 +31,7 @@ def test_normalize_disconnect():
         {
             "key": "EVT_WU_Disconnected",
             "user": "aa:bb:cc:11:22:33",
-            "ssid": "home-kids",
+            "ssid": "Playroom",
         }
     )
     assert evt is not None
@@ -60,12 +60,12 @@ def test_normalize_handles_modern_sta_join_form():
         {
             "key": "sta:join",
             "mac": "AA:BB:CC:11:22:33",
-            "essid": "home-iot",
+            "essid": "Gadgets",
             "ap_mac": "cc:dd:ee:00:11:22",
             "ipAddress": "10.50.0.7",
         }
     )
     assert evt is not None
     assert evt.event == SightingEvent.CONNECTED
-    assert evt.ssid == "home-iot"
+    assert evt.ssid == "Gadgets"
     assert evt.ip == "10.50.0.7"

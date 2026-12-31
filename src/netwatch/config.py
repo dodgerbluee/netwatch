@@ -16,6 +16,8 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from netwatch.secretbox import SecretBox
+
 # ---------------------------------------------------------------------------
 # Boot-time settings (env vars only — needed before DB exists)
 # ---------------------------------------------------------------------------
@@ -158,7 +160,9 @@ class OPNsenseConfig:
 class AuthConfig:
     cookie_name: str = "netwatch_session"
     cookie_secret: str = ""
-    session_lifetime_days: int = 30
+    session_lifetime_days: int = 7
+    # Sign out after this long without use; 0 means never.
+    session_idle_hours: int = 12
     cookie_secure: bool = True
     cookie_samesite: str = "lax"
     external_url: str = ""
@@ -167,6 +171,7 @@ class AuthConfig:
         return {
             "cookie_name": self.cookie_name,
             "session_lifetime_days": self.session_lifetime_days,
+            "session_idle_hours": self.session_idle_hours,
             "cookie_secure": self.cookie_secure,
             "cookie_samesite": self.cookie_samesite,
             "external_url": self.external_url,
@@ -177,6 +182,8 @@ class AuthConfig:
         return cls(
             cookie_name=d.get("cookie_name", "netwatch_session"),
             session_lifetime_days=int(d.get("session_lifetime_days", 30)),
+            # Settings saved before this option existed had no idle limit.
+            session_idle_hours=int(d.get("session_idle_hours", 0)),
             cookie_secure=bool(d.get("cookie_secure", True)),
             cookie_samesite=d.get("cookie_samesite", "lax"),
             external_url=d.get("external_url", ""),
@@ -186,6 +193,15 @@ class AuthConfig:
 # ---------------------------------------------------------------------------
 # Unified Settings object
 # ---------------------------------------------------------------------------
+
+
+# Encrypted before they are written, and never sent to the browser.
+SECRET_FIELDS: dict[str, tuple[str, ...]] = {
+    "unifi": ("password",),
+    "mqtt": ("password",),
+    "opnsense": ("api_key", "api_secret"),
+    "general": ("api_key",),
+}
 
 
 @dataclass
@@ -204,6 +220,12 @@ class Settings:
     mqtt: MQTTConfig = field(default_factory=MQTTConfig)
     opnsense: OPNsenseConfig = field(default_factory=OPNsenseConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
+    # Sections whose stored secret was encrypted with another installation's key.
+    unreadable: set[str] = field(default_factory=set)
+
+    @property
+    def secret_box(self) -> SecretBox:
+        return SecretBox(self.auth.cookie_secret)
 
     # Convenience proxies so callers don't need to say settings.boot.X
     @property
@@ -234,6 +256,15 @@ class Settings:
         from netwatch.db.config_store import get_all_config
 
         cfg = await get_all_config()
+        self.unreadable = set()
+        for section, names in SECRET_FIELDS.items():
+            for name in names:
+                try:
+                    if value := cfg.get(section, {}).get(name):
+                        cfg[section][name] = self.secret_box.open(value)
+                except ValueError:
+                    cfg[section][name] = ""
+                    self.unreadable.add(section)
         if "unifi" in cfg:
             self.unifi = UniFiConfig.from_dict(cfg["unifi"])
         if "mqtt" in cfg:
@@ -251,7 +282,11 @@ class Settings:
     async def save_section(self, section: str, data: dict[str, Any]) -> None:
         from netwatch.db.config_store import set_config
 
-        await set_config(section, data)
+        sealed = {
+            key: self.secret_box.seal(value) if key in SECRET_FIELDS.get(section, ()) else value
+            for key, value in data.items()
+        }
+        await set_config(section, sealed)
         await self.load_from_db()
 
 

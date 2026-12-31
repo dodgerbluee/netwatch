@@ -8,8 +8,10 @@ fiddling with cookie expiry.
 
 from __future__ import annotations
 
+import hashlib
 import secrets
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +28,10 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 async def create_session(
     session: AsyncSession,
     *,
@@ -33,12 +39,12 @@ async def create_session(
     lifetime: timedelta,
     user_agent: str = "",
     ip: str = "",
-) -> Session:
-    """Mint a new session row + return it. Token is the row's primary key."""
+) -> str:
+    """Start a session and return its token. Only the token's hash is stored."""
 
     token = secrets.token_urlsafe(TOKEN_BYTES)
     row = Session(
-        token=token,
+        token=token_hash(token),
         user_id=user.id,
         expires_at=_now() + lifetime,
         user_agent=user_agent[:255],
@@ -47,10 +53,12 @@ async def create_session(
     session.add(row)
     user.last_login_at = _now()
     await session.flush()
-    return row
+    return token
 
 
-async def get_active_session(session: AsyncSession, token: str) -> tuple[Session, User] | None:
+async def get_active_session(
+    session: AsyncSession, token: str, *, idle: timedelta | None = None
+) -> tuple[Session, User] | None:
     """Lookup by token. Returns (session, user) or None.
 
     Touches `last_seen_at` for active sessions so the UI can show
@@ -60,7 +68,7 @@ async def get_active_session(session: AsyncSession, token: str) -> tuple[Session
 
     if not token:
         return None
-    row = await session.get(Session, token)
+    row = await session.get(Session, token_hash(token))
     if row is None:
         return None
 
@@ -84,13 +92,20 @@ async def get_active_session(session: AsyncSession, token: str) -> tuple[Session
     last_seen = row.last_seen_at
     if last_seen.tzinfo is None:
         last_seen = last_seen.replace(tzinfo=UTC)
+    if idle and now - last_seen > idle:
+        await session.delete(row)
+        return None
     if (now - last_seen).total_seconds() > 60:
         row.last_seen_at = now
     return row, user
 
 
+def _removed(result: Any) -> int:
+    return int(result.rowcount or 0)
+
+
 async def revoke_session(session: AsyncSession, token: str) -> None:
-    await session.execute(delete(Session).where(Session.token == token))
+    await session.execute(delete(Session).where(Session.token == token_hash(token)))
 
 
 async def revoke_all_for_user(
@@ -100,13 +115,11 @@ async def revoke_all_for_user(
 
     stmt = delete(Session).where(Session.user_id == user_id)
     if except_token:
-        stmt = stmt.where(Session.token != except_token)
-    res = await session.execute(stmt)
-    return int(res.rowcount or 0)
+        stmt = stmt.where(Session.token != token_hash(except_token))
+    return _removed(await session.execute(stmt))
 
 
 async def purge_expired(session: AsyncSession) -> int:
     """Periodic cleanup; safe to call on any schedule."""
 
-    res = await session.execute(delete(Session).where(Session.expires_at <= _now()))
-    return int(res.rowcount or 0)
+    return _removed(await session.execute(delete(Session).where(Session.expires_at <= _now())))

@@ -1,0 +1,270 @@
+"""JSON endpoints for the installation itself (Admin, admins only)."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+from sqlalchemy import select, update
+
+from netwatch.auth.guard import current_user, require_admin
+from netwatch.auth.oidc import registry as oidc_registry
+from netwatch.auth.oidc.discovery import fetch_discovery, invalidate_cache
+from netwatch.auth.oidc_routes import callback_url
+from netwatch.auth.sessions import revoke_all_for_user
+from netwatch.config import AuthConfig, Settings
+from netwatch.db.models import OAuthProvider, OAuthProviderKind, User, UserSource
+from netwatch.db.session import session_scope
+from netwatch.health import describe
+from netwatch.logging import get_logger, recent_logs
+from netwatch.web.account_api import (
+    avatar_urls,
+    checked_hash,
+    clean_email,
+    clean_username,
+    keep_an_admin,
+    load_user,
+    save_unique,
+)
+from netwatch.web.frontend import fields
+
+log = get_logger(__name__)
+
+
+class UserForm(BaseModel):
+    display_name: str = Field(default="", max_length=128)
+    username: str
+    email: str = ""
+    # On an existing account, empty keeps the password.
+    password: str = ""
+    is_admin: bool = False
+    is_disabled: bool = False
+
+
+class SignInForm(BaseModel):
+    session_lifetime_days: int = Field(ge=1, le=365)
+    session_idle_hours: int = Field(ge=0, le=8760)
+    cookie_secure: bool
+    cookie_samesite: Literal["lax", "strict", "none"]
+    external_url: str = Field(default="", max_length=512)
+
+
+class ProviderForm(BaseModel):
+    display_name: str = Field(min_length=1, max_length=128)
+    issuer_url: str = Field(max_length=512)
+    client_id: str = Field(min_length=1, max_length=255)
+    client_secret: str = ""
+    scopes: str = "openid,profile,email"
+    enabled: bool = True
+    auto_register: bool = False
+    default_admin: bool = False
+
+
+class Issuer(BaseModel):
+    issuer_url: str
+
+
+def _address(value: str) -> str:
+    address = value.strip()
+    if not address.startswith(("http://", "https://")):
+        raise HTTPException(400, "The address must start with http:// or https://.")
+    return address
+
+
+def build_router(settings: Settings) -> APIRouter:
+    router = APIRouter(prefix="/api/ui/admin", dependencies=[Depends(require_admin)])
+
+    # ----- users ---------------------------------------------------------
+
+    @router.get("/users")
+    async def users() -> list[dict[str, Any]]:
+        async with session_scope() as session:
+            rows = (await session.scalars(select(User).order_by(User.created_at))).all()
+            avatars = await avatar_urls(session)
+        return [
+            fields(user, "id username display_name email is_admin is_disabled last_login_at")
+            | {
+                "has_password": bool(user.password_hash),
+                "sso": user.oidc_provider if user.oidc_subject else "",
+                "avatar": avatars.get(user.id, ""),
+            }
+            for user in rows
+        ]
+
+    @router.post("/users", status_code=201)
+    async def add_user(body: UserForm) -> dict[str, bool]:
+        username = clean_username(body.username)
+        async with session_scope() as session:
+            session.add(
+                User(
+                    username=username,
+                    display_name=body.display_name.strip(),
+                    email=clean_email(body.email),
+                    source=UserSource.LOCAL,
+                    password_hash=checked_hash(body.password),
+                    is_admin=body.is_admin,
+                )
+            )
+            await save_unique(session)
+        log.info("admin.user.added", username=username)
+        return {"ok": True}
+
+    @router.put("/users/{user_id}")
+    async def edit_user(user_id: int, body: UserForm, request: Request) -> dict[str, bool]:
+        username, email = clean_username(body.username), clean_email(body.email)
+        new_hash = checked_hash(body.password) if body.password else ""
+        async with session_scope() as session:
+            user = await load_user(session, user_id)
+            mine = user_id == current_user(request).id
+            if mine and (new_hash or (username, email) != (user.username, user.email)):
+                raise HTTPException(
+                    400, "Change your own username, email and password in Settings, under Account."
+                )
+            if body.is_disabled or not body.is_admin:
+                await keep_an_admin(session, user)
+            ends_sessions = bool(new_hash or body.is_disabled or body.is_admin != user.is_admin)
+            user.username, user.email = username, email
+            user.display_name = body.display_name.strip()
+            user.is_admin, user.is_disabled = body.is_admin, body.is_disabled
+            if new_hash:
+                user.password_hash = new_hash
+            await save_unique(session)
+            if ends_sessions:
+                await revoke_all_for_user(
+                    session, user_id, except_token=request.state.token if mine else None
+                )
+        log.info("admin.user.changed", username=username, by=current_user(request).id)
+        return {"ok": True}
+
+    @router.delete("/users/{user_id}")
+    async def delete_user(user_id: int) -> dict[str, bool]:
+        async with session_scope() as session:
+            user = await load_user(session, user_id)
+            await keep_an_admin(session, user)
+            await session.delete(user)
+        log.info("admin.user.deleted", username=user.username)
+        return {"ok": True}
+
+    # ----- sign-in ---------------------------------------------------------
+
+    @router.get("/sign-in")
+    async def sign_in(request: Request) -> dict[str, Any]:
+        async with session_scope() as session:
+            rows = (await session.scalars(select(OAuthProvider).order_by(OAuthProvider.id))).all()
+        auth = settings.auth
+        return {
+            "sessions": {
+                "session_lifetime_days": auth.session_lifetime_days,
+                "session_idle_hours": auth.session_idle_hours,
+                "cookie_secure": auth.cookie_secure,
+                "cookie_samesite": auth.cookie_samesite,
+                "external_url": auth.external_url,
+            },
+            "callback_url": callback_url(request, settings),
+            "providers": [
+                fields(
+                    row,
+                    "id name display_name issuer_url client_id scopes enabled "
+                    "auto_register default_admin",
+                )
+                for row in rows
+            ],
+        }
+
+    @router.put("/sign-in")
+    async def save_sign_in(body: SignInForm) -> dict[str, bool]:
+        external_url = _address(body.external_url).rstrip("/") if body.external_url.strip() else ""
+        config = AuthConfig(
+            cookie_name=settings.auth.cookie_name,
+            **body.model_dump(exclude={"external_url"}),
+            external_url=external_url,
+        )
+        await settings.save_section("auth", config.to_dict())
+        return {"ok": True}
+
+    @router.post("/providers", status_code=201)
+    async def add_provider(body: ProviderForm) -> dict[str, bool]:
+        if not body.client_secret:
+            raise HTTPException(400, "Enter the client secret.")
+        async with session_scope() as session:
+            taken = set((await session.scalars(select(OAuthProvider.name))).all())
+            slug = re.sub(r"[^a-z0-9]+", "-", body.display_name.lower()).strip("-")[:56] or "sso"
+            name, number = slug, 2
+            while name in taken:
+                name, number = f"{slug}-{number}", number + 1
+            session.add(
+                OAuthProvider(
+                    name=name,
+                    kind=OAuthProviderKind.GENERIC_OIDC,
+                    **_provider_values(body),
+                    client_secret=settings.secret_box.seal(body.client_secret),
+                )
+            )
+        await oidc_registry.reload(settings.secret_box)
+        return {"ok": True}
+
+    @router.put("/providers/{provider_id}")
+    async def edit_provider(provider_id: int, body: ProviderForm) -> dict[str, bool]:
+        values = _provider_values(body)
+        async with session_scope() as session:
+            row = await _provider(session, provider_id)
+            moved = row.issuer_url.rstrip("/") != values["issuer_url"].rstrip("/")
+            if moved and not body.client_secret:
+                raise HTTPException(400, "The address changed, so enter the client secret again.")
+            if body.client_secret:
+                row.client_secret = settings.secret_box.seal(body.client_secret)
+            for key, value in values.items():
+                setattr(row, key, value)
+            if moved:
+                # The same service at a new address: the people connected to it stay
+                # connected, and its new issuer is recorded when each signs in.
+                await session.execute(
+                    update(User).where(User.oidc_provider == row.name).values(oidc_issuer="")
+                )
+        await oidc_registry.reload(settings.secret_box)
+        return {"ok": True}
+
+    @router.delete("/providers/{provider_id}")
+    async def remove_provider(provider_id: int) -> dict[str, bool]:
+        async with session_scope() as session:
+            await session.delete(await _provider(session, provider_id))
+        await oidc_registry.reload(settings.secret_box)
+        return {"ok": True}
+
+    @router.post("/providers/test")
+    async def test_provider(body: Issuer) -> dict[str, str]:
+        issuer = _address(body.issuer_url)
+        invalidate_cache(issuer)
+        try:
+            await fetch_discovery(issuer)
+        except Exception as exc:
+            raise HTTPException(502, describe(exc)) from exc
+        return {"message": "The service answered at this address."}
+
+    # ----- logs --------------------------------------------------------------
+
+    @router.get("/logs")
+    async def logs(
+        level: Literal["debug", "warning", "error"] = "debug",
+    ) -> list[dict[str, str]]:
+        return recent_logs(level)
+
+    return router
+
+
+def _provider_values(body: ProviderForm) -> dict[str, Any]:
+    return body.model_dump(exclude={"client_secret"}) | {
+        "display_name": body.display_name.strip(),
+        "issuer_url": _address(body.issuer_url),
+        "client_id": body.client_id.strip(),
+        "scopes": body.scopes.strip() or "openid,profile,email",
+    }
+
+
+async def _provider(session: Any, provider_id: int) -> OAuthProvider:
+    row: OAuthProvider | None = await session.get(OAuthProvider, provider_id)
+    if row is None:
+        raise HTTPException(404, "That sign-in service was already removed.")
+    return row

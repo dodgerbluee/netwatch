@@ -25,6 +25,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -224,6 +225,8 @@ class User(Base):
     # doesn't create a duplicate.
     oidc_provider: Mapped[str] = mapped_column(String(64), default="")
     oidc_subject: Mapped[str] = mapped_column(String(255), default="", index=True)
+    # The issuer that vouched for the subject; together they identify the person.
+    oidc_issuer: Mapped[str] = mapped_column(String(512), default="", server_default="")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     is_disabled: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
@@ -235,11 +238,24 @@ class User(Base):
     )
 
 
+class Avatar(Base):
+    __tablename__ = "avatars"
+
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    media_type: Mapped[str] = mapped_column(String(32))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
+    )
+
+
 class Session(Base):
     __tablename__ = "sessions"
 
-    # Random opaque token stored in the user's cookie. Indexed because that's
-    # how we look up every authenticated request.
+    # SHA-256 of the random token in the user's cookie, so the database never
+    # holds anything that can be used to sign in.
     token: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True
@@ -304,6 +320,8 @@ class OAuthState(Base):
     nonce: Mapped[str] = mapped_column(String(64))
     redirect_uri: Mapped[str] = mapped_column(String(512))
     next_url: Mapped[str] = mapped_column(String(512), default="/")
+    # Set when a signed-in person is connecting SSO to their own account.
+    link_user_id: Mapped[int | None] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, index=True
     )

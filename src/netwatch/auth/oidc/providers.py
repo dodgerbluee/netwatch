@@ -38,6 +38,7 @@ class OIDCIdentity:
 
     subject: str
     username: str
+    issuer: str = ""
     email: str = ""
     display_name: str = ""
     groups: list[str] | None = None
@@ -174,6 +175,22 @@ class BaseOIDCProvider:
         if claims.get("nonce") != nonce:
             raise OIDCError("nonce mismatch on id_token")
         return dict(claims)
+
+    async def identify(
+        self, *, code: str, redirect_uri: str, code_verifier: str, nonce: str
+    ) -> OIDCIdentity:
+        """Turn the callback's code into a verified person."""
+        tokens = await self.exchange_code(
+            code=code, redirect_uri=redirect_uri, code_verifier=code_verifier
+        )
+        if not tokens.get("id_token"):
+            raise OIDCError("token response missing id_token")
+        claims = await self.verify_id_token(id_token=tokens["id_token"], nonce=nonce)
+        identity = self.to_identity(claims)
+        identity.issuer = str(claims["iss"]).rstrip("/")
+        if not identity.subject or not identity.username or len(identity.username) > 64:
+            raise OIDCError("incomplete claims")
+        return identity
 
     # ----- step 4: claims -> normalized identity ------------------------
 
