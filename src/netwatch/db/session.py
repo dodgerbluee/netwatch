@@ -12,9 +12,14 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
-from sqlalchemy import event
+from sqlalchemy import Connection, event
 from sqlalchemy.engine import Engine  # noqa: F401  re-exported for type clarity
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from netwatch.config import Settings
 from netwatch.db.models import Base
@@ -45,8 +50,8 @@ async def init_db(settings: Settings) -> None:
     )
 
     @event.listens_for(_engine.sync_engine, "connect")
-    def _set_sqlite_pragmas(dbapi_conn: object, _: object) -> None:  # pragma: no cover
-        cur = dbapi_conn.cursor()  # type: ignore[attr-defined]
+    def _set_sqlite_pragmas(dbapi_conn: Connection, _: object) -> None:  # pragma: no cover
+        cur = dbapi_conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA synchronous=NORMAL")
         cur.execute("PRAGMA foreign_keys=ON")
@@ -74,28 +79,24 @@ async def init_db(settings: Settings) -> None:
     await oidc_registry.reload()
 
 
-def _add_missing_columns(conn: object) -> None:
+def _add_missing_columns(conn: Connection) -> None:
     """Best-effort schema migration for new columns on existing tables."""
     from sqlalchemy import text
 
     from netwatch.mac import normalize_mac
 
-    columns = {row[1] for row in conn.execute(text("PRAGMA table_info(devices)"))}  # type: ignore[attr-defined]
+    columns = {row[1] for row in conn.execute(text("PRAGMA table_info(devices)"))}
     if "controller_blocked" not in columns:
-        conn.execute(text(  # type: ignore[attr-defined]
-            "ALTER TABLE devices ADD COLUMN controller_blocked BOOLEAN NOT NULL DEFAULT 0"
-        ))
+        conn.execute(
+            text("ALTER TABLE devices ADD COLUMN controller_blocked BOOLEAN NOT NULL DEFAULT 0")
+        )
     if "denied_ssids" not in columns:
-        conn.execute(text(  # type: ignore[attr-defined]
-            "ALTER TABLE devices ADD COLUMN denied_ssids JSON NOT NULL DEFAULT '[]'"
-        ))
+        conn.execute(text("ALTER TABLE devices ADD COLUMN denied_ssids JSON NOT NULL DEFAULT '[]'"))
     if "remembered" not in columns:
-        conn.execute(text(  # type: ignore[attr-defined]
-            "ALTER TABLE devices ADD COLUMN remembered BOOLEAN NOT NULL DEFAULT 0"
-        ))
+        conn.execute(text("ALTER TABLE devices ADD COLUMN remembered BOOLEAN NOT NULL DEFAULT 0"))
     # Trust the deployed status over the stale is_blocked column left by the
     # reverted migration. Replaying this step is harmless after conversion.
-    conn.execute(  # type: ignore[attr-defined]
+    conn.execute(
         text("""
         UPDATE devices
         SET controller_blocked = 1,
@@ -106,50 +107,42 @@ def _add_missing_columns(conn: object) -> None:
                 ORDER BY created_at DESC, id DESC LIMIT 1
             ) = 'notify_wrong_ssid' THEN 'known' ELSE 'unapproved' END
         WHERE status = 'blocked'
-    """))
+    """)
+    )
 
     try:
-        cols = {
-            row[1]
-            for row in conn.execute(text("PRAGMA table_info(devices)")).fetchall()  # type: ignore[union-attr]
-        }
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(devices)")).fetchall()}
         if "connection_type" not in cols:
-            conn.execute(text("ALTER TABLE devices ADD COLUMN connection_type VARCHAR(16) DEFAULT 'unknown'"))  # type: ignore[union-attr]
+            conn.execute(
+                text("ALTER TABLE devices ADD COLUMN connection_type VARCHAR(16) DEFAULT 'unknown'")
+            )
             log.info("db.migrate.added_column", table="devices", column="connection_type")
         _canonicalize_mac_rows(conn, normalize_mac)
 
         policy_cols = {
-            row[1]
-            for row in conn.execute(text("PRAGMA table_info(policies)")).fetchall()  # type: ignore[union-attr]
+            row[1] for row in conn.execute(text("PRAGMA table_info(policies)")).fetchall()
         }
         if "block_wrong_ssid" not in policy_cols:
-            conn.execute(text("ALTER TABLE policies ADD COLUMN block_wrong_ssid BOOLEAN DEFAULT 0"))  # type: ignore[union-attr]
+            conn.execute(text("ALTER TABLE policies ADD COLUMN block_wrong_ssid BOOLEAN DEFAULT 0"))
             log.info("db.migrate.added_column", table="policies", column="block_wrong_ssid")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.warning("db.migrate.failed", error=repr(exc))
 
 
-def _canonicalize_mac_rows(
-    conn: object, normalize_mac: Callable[[str], str]
-) -> None:
+def _canonicalize_mac_rows(conn: Connection, normalize_mac: Callable[[str], str]) -> None:
     """Collapse legacy MAC spellings onto lowercase colon-separated keys."""
 
     from sqlalchemy import text
 
-    device_rows = conn.execute(text("SELECT mac FROM devices")).fetchall()  # type: ignore[union-attr]
+    device_rows = conn.execute(text("SELECT mac FROM devices")).fetchall()
     groups: dict[str, list[str]] = {}
     for (mac,) in device_rows:
         canonical = normalize_mac(mac)
         groups.setdefault(canonical, []).append(mac)
 
-    device_cols = [
-        row[1]
-        for row in conn.execute(text("PRAGMA table_info(devices)")).fetchall()  # type: ignore[union-attr]
-    ]
+    device_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(devices)")).fetchall()]
     quoted_cols = ", ".join(f'"{col}"' for col in device_cols)
-    select_cols = ", ".join(
-        ":canonical" if col == "mac" else f'"{col}"' for col in device_cols
-    )
+    select_cols = ", ".join(":canonical" if col == "mac" else f'"{col}"' for col in device_cols)
 
     changed = 0
     for canonical, macs in groups.items():
@@ -158,7 +151,7 @@ def _canonicalize_mac_rows(
 
         keeper = canonical if canonical in macs else macs[0]
         if canonical not in macs:
-            conn.execute(  # type: ignore[union-attr]
+            conn.execute(
                 text(
                     f"INSERT INTO devices ({quoted_cols}) "
                     f"SELECT {select_cols} FROM devices WHERE mac = :keeper"
@@ -169,15 +162,15 @@ def _canonicalize_mac_rows(
         for mac in macs:
             if mac == canonical:
                 continue
-            conn.execute(  # type: ignore[union-attr]
+            conn.execute(
                 text("UPDATE sightings SET mac = :canonical WHERE mac = :mac"),
                 {"canonical": canonical, "mac": mac},
             )
-            conn.execute(  # type: ignore[union-attr]
+            conn.execute(
                 text("UPDATE actions SET mac = :canonical WHERE mac = :mac"),
                 {"canonical": canonical, "mac": mac},
             )
-            conn.execute(  # type: ignore[union-attr]
+            conn.execute(
                 text("DELETE FROM devices WHERE mac = :mac"),
                 {"mac": mac},
             )

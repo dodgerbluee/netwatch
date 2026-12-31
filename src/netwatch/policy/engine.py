@@ -40,9 +40,7 @@ class PolicyEngine:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
-    async def evaluate(
-        self, *, event: NetworkEvent, device_created: bool
-    ) -> Decision | None:
+    async def evaluate(self, *, event: NetworkEvent, device_created: bool) -> Decision | None:
         """Evaluate a single event and dispatch any required side effects."""
 
         async with access_lock:
@@ -131,8 +129,12 @@ class PolicyEngine:
         elif notify:
             async with session_scope() as session:
                 await record_action(
-                    session, mac=event.mac, ssid=event.ssid, kind=ActionKind.NOTIFY,
-                    result=ActionResult.OK, reason=decision.reason,
+                    session,
+                    mac=event.mac,
+                    ssid=event.ssid,
+                    kind=ActionKind.NOTIFY,
+                    result=ActionResult.OK,
+                    reason=decision.reason,
                     context={"verdict": decision.verdict.value},
                 )
 
@@ -146,9 +148,7 @@ class PolicyEngine:
         )
         return decision
 
-    async def _reblock(
-        self, event: NetworkEvent, decision: Decision, device_name: str
-    ) -> None:
+    async def _reblock(self, event: NetworkEvent, decision: Decision, device_name: str) -> None:
         await publish_decision(
             event=event,
             decision=decision,
@@ -166,6 +166,6 @@ class PolicyEngine:
                     )
                     return True
                 return await unifi.block_client(event.mac)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("policy.block.failed", mac=event.mac, error=repr(exc))
             return False

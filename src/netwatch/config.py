@@ -16,7 +16,6 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-
 # ---------------------------------------------------------------------------
 # Boot-time settings (env vars only — needed before DB exists)
 # ---------------------------------------------------------------------------
@@ -32,7 +31,7 @@ class BootSettings(BaseSettings):
     )
 
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = Field(default="INFO")
-    http_host: str = Field(default="0.0.0.0")  # noqa: S104
+    http_host: str = Field(default="0.0.0.0")
     http_port: int = Field(default=8099, ge=1, le=65535)
     data_dir: Annotated[Path, Field(default=Path("/data"))]
 

@@ -11,9 +11,7 @@ in-flight tasks pick up the new state without a container restart.
 
 from __future__ import annotations
 
-import asyncio
 import shutil
-import tempfile
 from pathlib import Path
 
 from sqlalchemy import text
@@ -139,12 +137,8 @@ def _validate_schema(path: Path) -> None:
 
     required = {"devices", "policies", "sightings", "actions"}
     with sqlite3.connect(f"file:{path}?mode=ro", uri=True) as conn:
-        rows = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'"
-        ).fetchall()
+        rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
     tables = {r[0] for r in rows}
     missing = required - tables
     if missing:
-        raise ValueError(
-            f"uploaded DB is missing required tables: {sorted(missing)}"
-        )
+        raise ValueError(f"uploaded DB is missing required tables: {sorted(missing)}")

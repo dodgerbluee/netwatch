@@ -17,34 +17,29 @@ from __future__ import annotations
 
 import hmac
 import tempfile
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from sqlalchemy import update
 
 from netwatch import __version__
 from netwatch.auth.deps import (
-    _RedirectToLogin,
-    current_user,
-    current_user_optional,
     install_redirect_handler,
 )
 from netwatch.auth.routes import build_router as build_auth_router
 from netwatch.auth.sessions import get_active_session
 from netwatch.config import Settings
-from sqlalchemy import update
-
 from netwatch.db.models import (
     Device,
     DeviceKind,
     DeviceStatus,
-    User,
 )
 from netwatch.db.repository import (
     get_device,
@@ -207,9 +202,11 @@ def _register_routes(app: FastAPI) -> None:
             engine = get_engine()
             async with engine.connect() as conn:
                 await conn.exec_driver_sql("SELECT 1")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
-        return {"status": "ready"}    # ----- HTML pages ----------------------------------------------------
+        return {
+            "status": "ready"
+        }  # ----- HTML pages ----------------------------------------------------
 
     @app.get("/", response_class=HTMLResponse)
     async def index(
@@ -285,22 +282,17 @@ def _register_routes(app: FastAPI) -> None:
         # Build per-SSID buckets: {ssid: {"online": [...], "offline": [...]}}
         networks: list[dict] = []
         for policy in policies:
-            online = [
-                d for d in all_devices
-                if d.is_online and d.last_ssid == policy.ssid
-            ]
+            online = [d for d in all_devices if d.is_online and d.last_ssid == policy.ssid]
             offline = [
-                d for d in all_devices
+                d
+                for d in all_devices
                 if not d.is_online
                 and d.status == DeviceStatus.KNOWN
                 and policy.ssid in (d.allowed_ssids or [])
             ]
             networks.append({"policy": policy, "online": online, "offline": offline})
 
-        wired = [
-            d for d in all_devices
-            if d.connection_type == "wired"
-        ]
+        wired = [d for d in all_devices if d.connection_type == "wired"]
 
         return templates.TemplateResponse(
             request,
@@ -382,9 +374,13 @@ def _register_routes(app: FastAPI) -> None:
             return mutation_response(request)
         if from_modal:
             return await _device_detail_modal(
-                request, mac, templates,
-                filter_status=filter_status, filter_conn=filter_conn,
-                filter_owner=filter_owner, filter_online=filter_online,
+                request,
+                mac,
+                templates,
+                filter_status=filter_status,
+                filter_conn=filter_conn,
+                filter_owner=filter_owner,
+                filter_online=filter_online,
                 include_row_update=True,
             )
         return await _device_row(request, mac, templates)
@@ -407,9 +403,13 @@ def _register_routes(app: FastAPI) -> None:
             return mutation_response(request)
         if from_modal:
             return await _device_detail_modal(
-                request, mac, templates,
-                filter_status=filter_status, filter_conn=filter_conn,
-                filter_owner=filter_owner, filter_online=filter_online,
+                request,
+                mac,
+                templates,
+                filter_status=filter_status,
+                filter_conn=filter_conn,
+                filter_owner=filter_owner,
+                filter_online=filter_online,
                 include_row_update=True,
             )
         return await _device_row(request, mac, templates)
@@ -430,24 +430,27 @@ def _register_routes(app: FastAPI) -> None:
         if not new_name:
             raise HTTPException(400, "name is required")
         async with session_scope() as session:
-            await session.execute(
-                update(Device).where(Device.mac == mac).values(name=new_name)
-            )
+            await session.execute(update(Device).where(Device.mac == mac).values(name=new_name))
         if settings.unifi.configured:
             from netwatch.unifi.client import UnifiClient
+
             try:
                 async with UnifiClient(settings.unifi) as unifi:
                     request.state.controller_ok = await unifi.rename_client(mac, new_name)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 request.state.controller_ok = False
                 log.warning("ui.rename.unifi_failed", mac=mac, error=repr(exc))
         if request.headers.get("accept") == "application/json":
             return mutation_response(request)
         if from_modal:
             return await _device_detail_modal(
-                request, mac, templates,
-                filter_status=filter_status, filter_conn=filter_conn,
-                filter_owner=filter_owner, filter_online=filter_online,
+                request,
+                mac,
+                templates,
+                filter_status=filter_status,
+                filter_conn=filter_conn,
+                filter_owner=filter_owner,
+                filter_online=filter_online,
                 include_row_update=True,
             )
         return await _device_row(request, mac, templates)
@@ -505,9 +508,13 @@ def _register_routes(app: FastAPI) -> None:
             return mutation_response(request)
         if from_modal:
             return await _device_detail_modal(
-                request, mac, templates,
-                filter_status=filter_status, filter_conn=filter_conn,
-                filter_owner=filter_owner, filter_online=filter_online,
+                request,
+                mac,
+                templates,
+                filter_status=filter_status,
+                filter_conn=filter_conn,
+                filter_owner=filter_owner,
+                filter_online=filter_online,
                 include_row_update=True,
             )
         return await _device_row(request, mac, templates)
@@ -561,7 +568,7 @@ def _register_routes(app: FastAPI) -> None:
 
         try:
             r = await full_sync(settings)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("ui.sync.failed", error=repr(exc))
             return HTMLResponse(
                 f'<span class="text-rose-300 text-xs">sync failed: {escape(str(exc))}</span>'
@@ -576,9 +583,7 @@ def _register_routes(app: FastAPI) -> None:
         if r.blocked_synced:
             parts.append(f"{r.blocked_synced} blocked")
         summary = ", ".join(parts) if parts else "everything up to date"
-        return HTMLResponse(
-            f'<span class="text-emerald-300 text-xs">synced: {summary}</span>'
-        )
+        return HTMLResponse(f'<span class="text-emerald-300 text-xs">synced: {summary}</span>')
 
     # ----- Export / Import ----------------------------------------------
 
@@ -595,7 +600,7 @@ def _register_routes(app: FastAPI) -> None:
         snapshot = tmpdir / f"netwatch-{timestamp}.db"
         try:
             await export_snapshot(settings, snapshot)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("ui.export.failed", error=repr(exc))
             raise HTTPException(500, f"export failed: {exc}") from exc
 
@@ -627,7 +632,7 @@ def _register_routes(app: FastAPI) -> None:
         if confirm != "REPLACE":
             return HTMLResponse(
                 '<span class="text-amber-300 text-xs">'
-                'Refusing to import: type REPLACE to confirm.</span>',
+                "Refusing to import: type REPLACE to confirm.</span>",
                 status_code=400,
             )
 
@@ -645,7 +650,7 @@ def _register_routes(app: FastAPI) -> None:
                 f'<span class="text-rose-300 text-xs">rejected: {escape(str(exc))}</span>',
                 status_code=400,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("ui.import.failed", error=repr(exc))
             return HTMLResponse(
                 f'<span class="text-rose-300 text-xs">import failed: {escape(str(exc))}</span>',
@@ -661,8 +666,8 @@ def _register_routes(app: FastAPI) -> None:
 
         return HTMLResponse(
             '<span class="text-emerald-300 text-xs">'
-            'imported successfully — refreshing…</span>'
-            '<script>setTimeout(() => location.reload(), 800)</script>'
+            "imported successfully — refreshing…</span>"
+            "<script>setTimeout(() => location.reload(), 800)</script>"
         )
 
     # ----- Debug API -------------------------------------------------------
@@ -713,72 +718,72 @@ def _register_routes(app: FastAPI) -> None:
             devices = (await session.execute(q)).scalars().all()
 
             # Policies
-            policies = (
-                await session.execute(select(Policy).order_by(Policy.ssid))
-            ).scalars().all()
+            policies = (await session.execute(select(Policy).order_by(Policy.ssid))).scalars().all()
 
         enforcement = bool(general_cfg.get("enforcement_enabled", False))
 
-        return JSONResponse({
-            "enforcement_enabled": enforcement,
-            "filter": {"mac": mac_filter or None, "limit": limit},
-            "devices": [
-                {
-                    "mac": d.mac,
-                    "name": d.name,
-                    "status": d.status,
-                    "kind": d.kind,
-                    "owner": d.owner,
-                    "allowed_ssids": d.allowed_ssids,
-                    "denied_ssids": d.denied_ssids,
-                    "controller_blocked": d.controller_blocked,
-                    "remembered": d.remembered,
-                    "connection_type": d.connection_type,
-                    "is_online": d.is_online,
-                    "last_ssid": d.last_ssid,
-                    "last_seen_at": d.last_seen_at.isoformat() if d.last_seen_at else None,
-                    "updated_at": d.updated_at.isoformat() if d.updated_at else None,
-                }
-                for d in devices
-            ],
-            "actions": [
-                {
-                    "id": a.id,
-                    "mac": a.mac,
-                    "ssid": a.ssid,
-                    "kind": a.kind,
-                    "result": a.result,
-                    "reason": a.reason,
-                    "context": a.context,
-                    "created_at": a.created_at.isoformat() if a.created_at else None,
-                }
-                for a in actions
-            ],
-            "sightings": [
-                {
-                    "id": s.id,
-                    "mac": s.mac,
-                    "device_name": s.device.name if s.device else None,
-                    "device_status": s.device.status if s.device else None,
-                    "event": s.event,
-                    "ssid": s.ssid,
-                    "ip": s.ip,
-                    "ap_mac": s.ap_mac,
-                    "rssi": s.rssi,
-                    "observed_at": s.observed_at.isoformat() if s.observed_at else None,
-                }
-                for s in sightings
-            ],
-            "policies": [
-                {
-                    "ssid": p.ssid,
-                    "auto_block_unknown": p.auto_block_unknown,
-                    "allow_kinds": p.allow_kinds,
-                    "allow_owners": p.allow_owners,
-                }
-                for p in policies
-            ],
-        })
+        return JSONResponse(
+            {
+                "enforcement_enabled": enforcement,
+                "filter": {"mac": mac_filter or None, "limit": limit},
+                "devices": [
+                    {
+                        "mac": d.mac,
+                        "name": d.name,
+                        "status": d.status,
+                        "kind": d.kind,
+                        "owner": d.owner,
+                        "allowed_ssids": d.allowed_ssids,
+                        "denied_ssids": d.denied_ssids,
+                        "controller_blocked": d.controller_blocked,
+                        "remembered": d.remembered,
+                        "connection_type": d.connection_type,
+                        "is_online": d.is_online,
+                        "last_ssid": d.last_ssid,
+                        "last_seen_at": d.last_seen_at.isoformat() if d.last_seen_at else None,
+                        "updated_at": d.updated_at.isoformat() if d.updated_at else None,
+                    }
+                    for d in devices
+                ],
+                "actions": [
+                    {
+                        "id": a.id,
+                        "mac": a.mac,
+                        "ssid": a.ssid,
+                        "kind": a.kind,
+                        "result": a.result,
+                        "reason": a.reason,
+                        "context": a.context,
+                        "created_at": a.created_at.isoformat() if a.created_at else None,
+                    }
+                    for a in actions
+                ],
+                "sightings": [
+                    {
+                        "id": s.id,
+                        "mac": s.mac,
+                        "device_name": s.device.name if s.device else None,
+                        "device_status": s.device.status if s.device else None,
+                        "event": s.event,
+                        "ssid": s.ssid,
+                        "ip": s.ip,
+                        "ap_mac": s.ap_mac,
+                        "rssi": s.rssi,
+                        "observed_at": s.observed_at.isoformat() if s.observed_at else None,
+                    }
+                    for s in sightings
+                ],
+                "policies": [
+                    {
+                        "ssid": p.ssid,
+                        "auto_block_unknown": p.auto_block_unknown,
+                        "allow_kinds": p.allow_kinds,
+                        "allow_owners": p.allow_owners,
+                    }
+                    for p in policies
+                ],
+            }
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -840,13 +845,17 @@ async def _device_detail_modal(
         policies = await list_policies(session)
         owners = await list_owners(session)
         actions = (
-            await session.execute(
-                select(Action)
-                .where(Action.mac == mac)
-                .order_by(Action.created_at.desc())
-                .limit(25)
+            (
+                await session.execute(
+                    select(Action)
+                    .where(Action.mac == mac)
+                    .order_by(Action.created_at.desc())
+                    .limit(25)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
     row_visible = _matches_device_filters(
         device,
         status=filter_status,
@@ -892,9 +901,7 @@ def _matches_device_filters(
         return False
     if online == "online" and not device.is_online:
         return False
-    if online == "offline" and device.is_online:
-        return False
-    return True
+    return not (online == "offline" and device.is_online)
 
 
 def _require_admin(request: Request) -> None:

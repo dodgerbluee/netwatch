@@ -15,6 +15,7 @@ Admin (require is_admin):
 
 from __future__ import annotations
 
+import contextlib
 from datetime import UTC, datetime, timedelta
 from html import escape
 from typing import Annotated
@@ -84,7 +85,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         redirect_uri = _callback_url(request, settings)
         try:
             auth_start = await prov.begin_authorization(redirect_uri=redirect_uri)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("oidc.login.start_failed", provider=provider, error=repr(exc))
             raise HTTPException(502, f"OIDC discovery failed: {exc}") from exc
 
@@ -150,7 +151,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             if not id_token:
                 raise OIDCError("token response missing id_token")
             claims = await prov.verify_id_token(id_token=id_token, nonce=nonce)
-        except (OIDCError, Exception) as exc:  # noqa: BLE001
+        except (OIDCError, Exception) as exc:
             log.warning(
                 "oidc.callback.exchange_failed",
                 provider=provider_name,
@@ -177,16 +178,12 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
 
             # 2. Try to link by email (e.g. someone first logged in locally).
             if user is None and identity.email:
-                res = await s.execute(
-                    select(User).where(User.email == identity.email)
-                )
+                res = await s.execute(select(User).where(User.email == identity.email))
                 user = res.scalar_one_or_none()
 
             # 3. Try to link by username.
             if user is None and identity.username:
-                res = await s.execute(
-                    select(User).where(User.username == identity.username)
-                )
+                res = await s.execute(select(User).where(User.username == identity.username))
                 user = res.scalar_one_or_none()
 
             # If we matched an existing user (step 2 or 3), link the OIDC identity.
@@ -199,17 +196,13 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             # 4. Auto-register if allowed.
             if user is None:
                 if not prov.auto_register:
-                    return RedirectResponse(
-                        "/login?error=auto_register_disabled", status_code=303
-                    )
+                    return RedirectResponse("/login?error=auto_register_disabled", status_code=303)
                 # Ensure username uniqueness; suffix if taken.
                 base = identity.username
                 candidate = base
                 i = 2
                 while True:
-                    res = await s.execute(
-                        select(User).where(User.username == candidate)
-                    )
+                    res = await s.execute(select(User).where(User.username == candidate))
                     if res.scalar_one_or_none() is None:
                         break
                     candidate = f"{base}-{i}"
@@ -270,9 +263,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         if not admin.is_admin:
             raise HTTPException(403)
         async with session_scope() as s:
-            res = await s.execute(
-                select(OAuthProviderRow).order_by(OAuthProviderRow.name)
-            )
+            res = await s.execute(select(OAuthProviderRow).order_by(OAuthProviderRow.name))
             providers = list(res.scalars().all())
         return templates.TemplateResponse(
             request,
@@ -291,15 +282,14 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             raise HTTPException(403)
         try:
             disc = await fetch_discovery(issuer_url.strip())
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return HTMLResponse(
                 f'<span class="text-rose-300 text-xs">discovery failed: {escape(str(exc))}</span>'
             )
         finally:
             invalidate_cache(issuer_url.strip())
         return HTMLResponse(
-            '<span class="text-emerald-300 text-xs">'
-            f'OK · issuer={escape(disc.issuer)}</span>'
+            f'<span class="text-emerald-300 text-xs">OK · issuer={escape(disc.issuer)}</span>'
         )
 
     # ----- admin: create provider --------------------------------------
@@ -380,10 +370,8 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             if display_name:
                 row.display_name = display_name.strip()
             if kind:
-                try:
+                with contextlib.suppress(ValueError):
                     row.kind = OAuthProviderKind(kind)
-                except ValueError:
-                    pass
             if client_id:
                 row.client_id = client_id.strip()
             # Only overwrite the secret if a new one was actually entered.

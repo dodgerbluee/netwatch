@@ -46,8 +46,11 @@ class OPNsenseClient:
         resp = await self._client.get("/api/diagnostics/interface/getArp")
         resp.raise_for_status()
         data = resp.json()
-        log.debug("opnsense.arp.raw_type", type=type(data).__name__,
-                  keys=list(data.keys()) if isinstance(data, dict) else f"list[{len(data)}]")
+        log.debug(
+            "opnsense.arp.raw_type",
+            type=type(data).__name__,
+            keys=list(data.keys()) if isinstance(data, dict) else f"list[{len(data)}]",
+        )
         if isinstance(data, list):
             return data
         return list(data.get("rows", data.get("arp", [])))
@@ -55,9 +58,7 @@ class OPNsenseClient:
     async def get_dhcp_leases(self) -> list[dict[str, Any]]:
         """Return all DHCPv4 leases (active + expired)."""
         assert self._client is not None
-        resp = await self._client.get(
-            "/api/dhcpv4/leases/searchLease"
-        )
+        resp = await self._client.get("/api/dhcpv4/leases/searchLease")
         resp.raise_for_status()
         data = resp.json()
         if isinstance(data, list):
@@ -69,4 +70,4 @@ class OPNsenseClient:
         assert self._client is not None
         resp = await self._client.get("/api/diagnostics/interface/getInterfaceNames")
         resp.raise_for_status()
-        return resp.json()
+        return dict(resp.json())

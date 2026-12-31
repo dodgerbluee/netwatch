@@ -29,7 +29,8 @@ class Discovery:
     @classmethod
     def from_doc(cls, doc: dict[str, Any]) -> Discovery:
         missing = [
-            k for k in (
+            k
+            for k in (
                 "issuer",
                 "authorization_endpoint",
                 "token_endpoint",

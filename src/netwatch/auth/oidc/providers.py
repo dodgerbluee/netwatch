@@ -68,7 +68,9 @@ class BaseOIDCProvider:
         self.client_secret = row.client_secret
         self.issuer_url = row.issuer_url
         self.scopes = [s.strip() for s in (row.scopes or "").split(",") if s.strip()] or [
-            "openid", "profile", "email",
+            "openid",
+            "profile",
+            "email",
         ]
         self.auto_register = row.auto_register
         self.default_admin = row.default_admin
@@ -108,9 +110,7 @@ class BaseOIDCProvider:
         from urllib.parse import urlencode
 
         url = f"{disc.authorization_endpoint}?{urlencode(params)}"
-        return AuthorizationStart(
-            url=url, state=state, code_verifier=code_verifier, nonce=nonce
-        )
+        return AuthorizationStart(url=url, state=state, code_verifier=code_verifier, nonce=nonce)
 
     # ----- step 2: exchange the code for tokens -------------------------
 
@@ -143,7 +143,7 @@ class BaseOIDCProvider:
                 body=resp.text[:200],
             )
             raise OIDCError(f"token endpoint returned {resp.status_code}")
-        return resp.json()
+        return dict(resp.json())
 
     # ----- step 3: verify ID token + map to identity --------------------
 
@@ -155,9 +155,9 @@ class BaseOIDCProvider:
             jwks_doc = jwks_resp.json()
 
         # authlib lets us pass the raw JWKS doc and resolves the kid.
-        jwks = JsonWebKey.import_key_set(jwks_doc)
+        jwks = JsonWebKey.import_key_set(jwks_doc)  # type: ignore[no-untyped-call]
         # authlib doesn't validate `nonce` for us — we check it manually below.
-        claims = JsonWebToken(["RS256", "ES256", "PS256"]).decode(
+        claims = JsonWebToken(["RS256", "ES256", "PS256"]).decode(  # type: ignore[no-untyped-call]
             id_token,
             key=jwks,
             claims_options={
@@ -181,10 +181,7 @@ class BaseOIDCProvider:
         return OIDCIdentity(
             subject=str(claims.get("sub") or ""),
             username=str(
-                claims.get("preferred_username")
-                or claims.get("email")
-                or claims.get("sub")
-                or ""
+                claims.get("preferred_username") or claims.get("email") or claims.get("sub") or ""
             ).lower(),
             email=str(claims.get("email") or "").lower(),
             display_name=str(claims.get("name") or ""),
@@ -202,7 +199,7 @@ class BaseOIDCProvider:
                 headers={"Authorization": f"Bearer {access_token}"},
             )
         resp.raise_for_status()
-        return resp.json()
+        return dict(resp.json())
 
 
 class AuthentikProvider(BaseOIDCProvider):

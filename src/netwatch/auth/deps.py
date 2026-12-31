@@ -69,9 +69,9 @@ async def current_user(
     user: Annotated[User | None, Depends(current_user_optional)] = None,
 ) -> User:
     """Required auth. Behavior on failure depends on request type:
-      - htmx requests get a 401 with an `HX-Redirect` header.
-      - JSON / API requests get a 401.
-      - HTML page loads get a 302 to /login?next=...
+    - htmx requests get a 401 with an `HX-Redirect` header.
+    - JSON / API requests get a 401.
+    - HTML page loads get a 302 to /login?next=...
     """
 
     if user is not None:

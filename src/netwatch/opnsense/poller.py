@@ -11,7 +11,6 @@ double-count devices.
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
 
 from netwatch.config import Settings
 from netwatch.db.models import ConnectionType, Device, SightingEvent
@@ -77,7 +76,7 @@ async def run_opnsense_poller(settings: Settings) -> None:
                     previous_macs = current_macs | (absent - gone)
 
                     await asyncio.sleep(interval)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("opnsense.poll.failed", error=repr(exc))
             await asyncio.sleep(interval)
 
@@ -130,9 +129,7 @@ async def _get_wifi_macs() -> set[str]:
     from sqlalchemy import select
 
     async with session_scope() as session:
-        res = await session.execute(
-            select(Device.mac).where(Device.last_ssid != "")
-        )
+        res = await session.execute(select(Device.mac).where(Device.last_ssid != ""))
         return {row[0] for row in res.all()}
 
 
@@ -146,7 +143,7 @@ async def _handle_connected(
             hostname = hostname_map.get(mac, "")
             ip = ip_map.get(mac, "")
 
-            device, created = await upsert_device_from_sighting(
+            _device, created = await upsert_device_from_sighting(
                 session,
                 mac=mac,
                 ssid="",

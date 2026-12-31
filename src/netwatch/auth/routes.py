@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 from datetime import timedelta
 from html import escape
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
@@ -52,7 +53,8 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             return RedirectResponse("/login", status_code=303)
         if password != password_confirm:
             return templates.TemplateResponse(
-                request, "setup.html",
+                request,
+                "setup.html",
                 {"error": "Passwords don't match", "username": username},
                 status_code=400,
             )
@@ -60,7 +62,8 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             phash = hash_password(password)
         except ValueError as exc:
             return templates.TemplateResponse(
-                request, "setup.html",
+                request,
+                "setup.html",
                 {"error": str(exc), "username": username},
                 status_code=400,
             )
@@ -134,21 +137,18 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
                 # failed.
                 log.info("auth.login.failed", username=uname)
                 return templates.TemplateResponse(
-                    request, "login.html",
+                    request,
+                    "login.html",
                     {"next": next, "error": "Invalid username or password"},
                     status_code=401,
                 )
 
             # Opportunistic rehash if params bumped.
             if needs_rehash(user.password_hash):
-                try:
+                with contextlib.suppress(ValueError):
                     user.password_hash = hash_password(password)
-                except ValueError:
-                    pass
 
-            lifetime = timedelta(
-                days=settings.auth.session_lifetime_days if remember else 1
-            )
+            lifetime = timedelta(days=settings.auth.session_lifetime_days if remember else 1)
             session_row = await create_session(
                 s,
                 user=user,
@@ -214,7 +214,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             db_user.display_name = new_display_name.strip()
         return HTMLResponse(
             '<span class="text-emerald-300 text-xs">Display name updated.</span>'
-            '<script>setTimeout(() => location.reload(), 800)</script>'
+            "<script>setTimeout(() => location.reload(), 800)</script>"
         )
 
     @router.post("/settings/password", response_class=HTMLResponse)
@@ -228,7 +228,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         if user.source != UserSource.LOCAL:
             return HTMLResponse(
                 '<span class="text-amber-300 text-xs">'
-                'SSO users manage passwords at their identity provider.</span>',
+                "SSO users manage passwords at their identity provider.</span>",
                 status_code=400,
             )
         if not verify_password(current_password, user.password_hash):
@@ -253,12 +253,10 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             assert db_user is not None
             db_user.password_hash = new_hash
             # Logout other devices for safety.
-            await revoke_all_for_user(
-                s, user.id, except_token=request.cookies.get(cookie, "")
-            )
+            await revoke_all_for_user(s, user.id, except_token=request.cookies.get(cookie, ""))
         return HTMLResponse(
             '<span class="text-emerald-300 text-xs">'
-            'Password changed; other sessions logged out.</span>'
+            "Password changed; other sessions logged out.</span>"
         )
 
     @router.post("/settings/users", response_class=HTMLResponse)
@@ -301,7 +299,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             )
         return HTMLResponse(
             f'<span class="text-emerald-300 text-xs">User {escape(uname)} created.</span>'
-            '<script>setTimeout(() => location.reload(), 800)</script>'
+            "<script>setTimeout(() => location.reload(), 800)</script>"
         )
 
     @router.post("/settings/users/{user_id}/username", response_class=HTMLResponse)
@@ -334,7 +332,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             await revoke_all_for_user(s, user_id)
         return HTMLResponse(
             '<span class="text-emerald-300 text-xs">User disabled.</span>'
-            '<script>setTimeout(() => location.reload(), 800)</script>'
+            "<script>setTimeout(() => location.reload(), 800)</script>"
         )
 
     @router.post("/settings/users/{user_id}/enable", response_class=HTMLResponse)
@@ -351,7 +349,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             u.is_disabled = False
         return HTMLResponse(
             '<span class="text-emerald-300 text-xs">User enabled.</span>'
-            '<script>setTimeout(() => location.reload(), 800)</script>'
+            "<script>setTimeout(() => location.reload(), 800)</script>"
         )
 
     @router.post("/settings/users/{user_id}/delete", response_class=HTMLResponse)
@@ -374,7 +372,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             await s.delete(u)
         return HTMLResponse(
             '<span class="text-emerald-300 text-xs">User deleted.</span>'
-            '<script>setTimeout(() => location.reload(), 800)</script>'
+            "<script>setTimeout(() => location.reload(), 800)</script>"
         )
 
     @router.post("/settings/sessions/purge", response_class=HTMLResponse)
@@ -424,7 +422,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         return HTMLResponse(
             f'<span class="text-emerald-300 text-xs">Key generated.</span>'
             f'<code class="ml-2 text-xs font-mono bg-slate-950 px-2 py-1 rounded">'
-            f'{new_key}</code>'
+            f"{new_key}</code>"
         )
 
     @router.delete("/settings/config/general/api-key", response_class=HTMLResponse)
@@ -439,9 +437,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         existing = await get_config("general")
         existing.pop("api_key", None)
         await settings.save_section("general", existing)
-        return HTMLResponse(
-            '<span class="text-emerald-300 text-xs">API key revoked.</span>'
-        )
+        return HTMLResponse('<span class="text-emerald-300 text-xs">API key revoked.</span>')
 
     @router.post("/settings/config/unifi", response_class=HTMLResponse)
     async def save_unifi(
@@ -556,13 +552,13 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         cfg = AuthConfig(
             session_lifetime_days=max(1, min(365, session_lifetime_days)),
             cookie_secure=cookie_secure,
-            cookie_samesite=cookie_samesite if cookie_samesite in ("lax", "strict", "none") else "lax",
+            cookie_samesite=cookie_samesite
+            if cookie_samesite in ("lax", "strict", "none")
+            else "lax",
             external_url=external_url.strip(),
         )
         await settings.save_section("auth", cfg.to_dict())
-        return HTMLResponse(
-            '<span class="text-emerald-300 text-xs">Auth settings saved.</span>'
-        )
+        return HTMLResponse('<span class="text-emerald-300 text-xs">Auth settings saved.</span>')
 
     # ----- Connection test endpoints ------------------------------------
 
@@ -592,9 +588,9 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
                 clients = await client.list_active_clients()
             return HTMLResponse(
                 f'<span class="text-emerald-300 text-xs">'
-                f'Connected. {len(clients)} active client(s) found.</span>'
+                f"Connected. {len(clients)} active client(s) found.</span>"
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return HTMLResponse(
                 f'<span class="text-rose-300 text-xs">Failed: {escape(str(exc))}</span>'
             )
@@ -625,7 +621,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             return HTMLResponse(
                 '<span class="text-emerald-300 text-xs">Connected successfully.</span>'
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return HTMLResponse(
                 f'<span class="text-rose-300 text-xs">Failed: {escape(str(exc))}</span>'
             )
@@ -663,7 +659,7 @@ async def _rename_user(user_id: int, new_username: str, *, actor: User) -> HTMLR
     log.info("auth.username.changed", old=old, new=uname, by=actor.id)
     return HTMLResponse(
         '<span class="text-emerald-300 text-xs">Username updated.</span>'
-        '<script>setTimeout(() => location.reload(), 800)</script>'
+        "<script>setTimeout(() => location.reload(), 800)</script>"
     )
 
 
@@ -680,9 +676,7 @@ def _set_session_cookie(
     *,
     remember: bool = True,
 ) -> None:
-    max_age = (
-        settings.auth.session_lifetime_days * 86400 if remember else None
-    )
+    max_age = settings.auth.session_lifetime_days * 86400 if remember else None
     response.set_cookie(
         key=settings.auth.cookie_name,
         value=token,
