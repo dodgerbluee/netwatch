@@ -11,7 +11,7 @@ async function login(page: Page, path = '/', user = 'operator'): Promise<void> {
 }
 
 function accountMenu(page: Page) {
-  return page.getByLabel('Account menu for Alex');
+  return page.getByLabel('Account menu for operator');
 }
 
 async function chooseAppearance(page: Page, value: 'system' | 'light' | 'dark'): Promise<void> {

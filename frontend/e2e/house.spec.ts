@@ -77,10 +77,11 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
 
 test('the account menu shows who, where to go and the version', async ({ page }) => {
   await signIn(page, '/');
-  await page.getByLabel('Account menu for Alex').click();
+  await page.getByLabel('Account menu for operator').click();
   const menu = page.locator('.account-menu');
-  await expect(menu).toHaveText(/Alex\s*operator\s*(Light|Dark) mode\s*Settings\s*Admin\s*Sign out\s*Version dev/);
-  await expect(menu.getByRole('link', { name: 'Version dev' })).toHaveAttribute('href', 'https://github.com/dodgerbluee/netwatch/releases');
+  await expect(menu).toHaveText(/^\s*(Light|Dark) mode\s*Settings\s*Admin\s*Sign out\s*GitHub\s*dev\s*$/);
+  await expect(menu.getByRole('link', { name: 'Netwatch on GitHub' })).toHaveAttribute('href', 'https://github.com/dodgerbluee/netwatch');
+  await expect(menu.getByRole('link', { name: 'Version dev, release notes' })).toHaveAttribute('href', 'https://github.com/dodgerbluee/netwatch/releases');
   await menu.getByRole('button', { name: 'Sign out' }).click();
   await expect(page).toHaveURL(/\/login$/);
   await page.goto('/');

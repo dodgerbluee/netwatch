@@ -31,7 +31,6 @@ export class Avatar { name = ''; url = ''; }
             <span class="chevron" aria-hidden="true"></span>
           </summary>
           <div class="account-menu">
-            <p><strong>{{ name() }}</strong><small>{{ session.user.username }}</small></p>
             <button type="button" (click)="switchTheme()"><span class="icon sun" aria-hidden="true"></span>{{ dark() ? 'Light mode' : 'Dark mode' }}</button>
             <a href="/settings" [attr.aria-current]="path.startsWith('/settings') ? 'page' : null"><span class="icon settings" aria-hidden="true"></span>Settings</a>
             @if (session.user.is_admin) {
@@ -39,7 +38,10 @@ export class Avatar { name = ''; url = ''; }
             }
             <hr>
             <button type="button" (click)="signOut()"><span class="icon leave" aria-hidden="true"></span>Sign out</button>
-            <a class="version" [href]="session.releases_url" target="_blank" rel="noopener">Version {{ session.version }}</a>
+            <div class="release">
+              <a [href]="repository()" target="_blank" rel="noopener noreferrer" aria-label="Netwatch on GitHub"><span class="icon github" aria-hidden="true"></span>GitHub</a>
+              <a class="version" [href]="session.releases_url" target="_blank" rel="noopener noreferrer" [attr.aria-label]="'Version ' + session.version + ', release notes'">{{ session.version }}<span class="icon tag" aria-hidden="true"></span></a>
+            </div>
           </div>
         </details>
       }
@@ -71,7 +73,8 @@ export class Shell {
     { url: '/history', label: 'Activity', icon: 'activity' },
   ];
   readonly session = this.api.session;
-  readonly name = computed(() => this.session()?.user.display_name || this.session()?.user.username || '');
+  readonly name = computed(() => this.session()?.user.username || '');
+  readonly repository = computed(() => this.session()?.releases_url.replace(/\/releases$/, ''));
   readonly enforcement = computed(() => 'Enforcement ' + (this.session()?.enforcement ? 'on' : 'off'));
   readonly dark = computed(isDark);
 
