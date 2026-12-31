@@ -1,4 +1,4 @@
-import { Component, OnDestroy, computed, inject, signal } from '@angular/core';
+import { Component, OnDestroy, computed, inject, input, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { Api, messageOf } from './api';
 import { copy, currentTab, values } from './settings';
@@ -65,15 +65,36 @@ class Loader<T> {
   }
 }
 
+/** Goes into a form that makes an admin or resets a password: a stolen session is not enough. */
+@Component({
+  selector: 'nw-own-password',
+  host: { style: 'display: contents' },
+  template: `
+    @if (user().has_password) {
+      <label>Your current password<input type="password" name="current_password" required autocomplete="current-password" aria-describedby="own-password-hint"></label>
+      <small id="own-password-hint">{{ why() }} needs your own password.</small>
+    } @else {
+      <p class="message bad" role="status">{{ why() }} needs your own password, and you have none. Ask another administrator to set one under Admin > Users. On the server, netwatch reset-password {{ user().username }} does the same.</p>
+    }`,
+})
+export class OwnPassword {
+  private readonly api = inject(Api);
+  readonly why = input.required<string>();
+  readonly user = computed(() => this.api.session()!.user);
+}
+
+/** What is in the form that an event came from. */
+const typed = (event: Event) => new FormData((event.target as HTMLInputElement).form!);
+
 @Component({
   selector: 'nw-users',
-  imports: [Avatar, Confirm, DatePipe, Modal, Row],
+  imports: [Avatar, Confirm, DatePipe, Modal, OwnPassword, Row],
   template: `
     <section class="panel section" aria-labelledby="users">
-      <div class="section-heading"><h2 id="users">Users</h2><div class="inline"><button type="button" (click)="inviting.set('new')">Invite</button><button type="button" class="primary" (click)="adding.set(true)">Add user</button></div></div>
+      <div class="section-heading"><h2 id="users">Users</h2><div class="inline"><button type="button" (click)="proof.set(''); inviting.set('new')">Invite</button><button type="button" class="primary" (click)="proof.set(''); adding.set(true)">Add user</button></div></div>
       @if (people.error()) { <p class="message bad" role="alert">{{ people.error() }}</p><button type="button" (click)="people.load()">Retry</button> }
       @for (person of people.value(); track person.id) {
-        <button type="button" class="user-row" [attr.aria-label]="'Edit ' + nameOf(person)" (click)="editing.set(person)">
+        <button type="button" class="user-row" [attr.aria-label]="'Edit ' + nameOf(person)" (click)="proof.set(''); editing.set(person)">
           <nw-avatar [name]="nameOf(person)" [url]="person.avatar" />
           <span><strong>{{ nameOf(person) }}</strong>
             <small>{{ person.username }} · {{ person.last_login_at ? 'Last signed in ' + (person.last_login_at | date:'mediumDate') : 'Never signed in' }}</small></span>
@@ -97,9 +118,10 @@ class Loader<T> {
     }
     @if (inviting() === 'new') {
       <nw-modal heading="Invite someone" description="You get a link to send them. They choose their own username and password." action="Create link"
-        [run]="createInvite" (dismiss)="inviting.set('')">
+        [run]="createInvite" (input)="check($event)" (dismiss)="inviting.set('')">
         <label>Who is it for? (optional)<input name="note" maxlength="128" autocomplete="off"></label>
         <label class="check"><input type="checkbox" name="is_admin">Instance admin</label>
+        @if (proof(); as why) { <nw-own-password [why]="why" /> }
       </nw-modal>
     } @else if (inviting()) {
       <nw-modal heading="Your invite link" description="Copy it now. It is not shown again. It works once and expires after 7 days." action="Copy link"
@@ -114,7 +136,7 @@ class Loader<T> {
     @if (adding() || editing()) {
       @let person = editing();
       @let own = person?.id === me();
-      <nw-modal [heading]="person ? 'Edit ' + nameOf(person) : 'Add user'" [action]="person ? 'Save' : 'Add user'" [run]="save" (done)="saved()" (dismiss)="close()">
+      <nw-modal [heading]="person ? 'Edit ' + nameOf(person) : 'Add user'" [action]="person ? 'Save' : 'Add user'" [run]="save" (input)="check($event)" (done)="saved()" (dismiss)="close()">
         @if (person && !person.can_sign_in) {
           <p class="message bad">No password, and no single sign-on that works. Set a password so this person can sign in.</p>
         }
@@ -132,6 +154,7 @@ class Loader<T> {
           <label class="check"><input type="checkbox" name="is_disabled" [checked]="person.is_disabled">Disabled</label>
           <small>A disabled person is signed out and cannot sign in.</small>
         }
+        @if (proof(); as why) { <nw-own-password [why]="why" /> }
         @if (person && !own) { <button extra type="button" class="quiet destructive" (click)="deleting.set(person)">Delete user</button> }
       </nw-modal>
     }
@@ -147,6 +170,14 @@ export class UsersTab {
   /** Empty, 'new' while the form is open, then the link itself. */
   readonly inviting = signal('');
   readonly cancelling = signal<Invite | null>(null);
+  /** Why the open form needs the admin's own password, or empty. The server decides again. */
+  readonly proof = signal('');
+  check(event: Event): void {
+    const data = typed(event);
+    const person = this.editing();
+    this.proof.set(data.has('is_admin') && !person?.is_admin ? 'Making an admin'
+      : person && data.get('password') ? "Changing someone's password" : '');
+  }
   readonly createInvite = async (data: FormData) => {
     this.inviting.set((await this.api.send<{ url: string }>('POST', '/api/ui/admin/invites', values(data, [], ['is_admin']))).url);
     void this.invites.load();
@@ -184,7 +215,7 @@ export class UsersTab {
 
 @Component({
   selector: 'nw-sign-in',
-  imports: [Confirm, Modal, Row],
+  imports: [Confirm, Modal, OwnPassword, Row],
   template: `
     @if (data.error()) { <p class="message bad" role="alert">{{ data.error() }}</p><button type="button" (click)="data.load()">Retry</button> }
     @if (data.value(); as data) {
@@ -194,12 +225,12 @@ export class UsersTab {
           <button type="button" aria-label="Edit sessions" (click)="sessions.set(true)">Edit</button></nw-row>
       </section>
       <section class="panel section" aria-labelledby="sso">
-        <div class="section-heading"><h2 id="sso">Single sign-on</h2><button type="button" (click)="adding.set(true)">Add provider</button></div>
+        <div class="section-heading"><h2 id="sso">Single sign-on</h2><button type="button" (click)="proof.set(false); adding.set(true)">Add provider</button></div>
         @for (provider of data.providers; track provider.id) {
           <nw-row [heading]="provider.display_name" [badge]="provider.needs_secret ? 'Needs its secret' : provider.enabled ? 'On' : 'Off'" [tone]="provider.needs_secret ? 'bad' : provider.enabled ? 'good' : ''"
             [detail]="provider.needs_secret ? 'The saved client secret cannot be read, so nobody can sign in this way. Edit it and enter the secret again.' : provider.issuer_url">
             <button type="button" [attr.aria-label]="'Test ' + provider.display_name" [disabled]="testing()" (click)="test(provider)">Test</button>
-            <button type="button" [attr.aria-label]="'Edit ' + provider.display_name" (click)="editing.set(provider)">Edit</button>
+            <button type="button" [attr.aria-label]="'Edit ' + provider.display_name" (click)="proof.set(false); editing.set(provider)">Edit</button>
             <button type="button" class="quiet destructive" [attr.aria-label]="'Remove ' + provider.display_name" (click)="removing.set(provider)">Remove</button>
           </nw-row>
         } @empty { <p class="muted">No providers yet. Any OpenID Connect service works.</p> }
@@ -221,7 +252,7 @@ export class UsersTab {
     } @else if (!data.error()) { <p class="muted" role="status">Loading sign-in settings…</p> }
     @if (adding() || editing()) {
       @let provider = editing();
-      <nw-modal #modal [heading]="provider ? 'Edit ' + provider.display_name : 'Add provider'" [action]="provider ? 'Save' : 'Add provider'" [run]="save" (done)="saved()" (dismiss)="close()">
+      <nw-modal #modal [heading]="provider ? 'Edit ' + provider.display_name : 'Add provider'" [action]="provider ? 'Save' : 'Add provider'" [run]="save" (input)="check($event)" (done)="saved()" (dismiss)="close()">
         <label>Name on the button<input name="display_name" [value]="provider?.display_name ?? ''" required maxlength="128"></label>
         <label>Issuer address<input type="url" name="issuer_url" [value]="provider?.issuer_url ?? ''" required maxlength="512" placeholder="https://id.example.com"></label>
         <label>Client ID<input name="client_id" [value]="provider?.client_id ?? ''" required maxlength="255" autocomplete="off"></label>
@@ -231,6 +262,7 @@ export class UsersTab {
         <label class="check"><input type="checkbox" name="enabled" [checked]="provider?.enabled ?? true">Show on the sign-in page</label>
         <label class="check"><input type="checkbox" name="auto_register" [checked]="provider?.auto_register">Create accounts for new people</label>
         <label class="check"><input type="checkbox" name="default_admin" [checked]="provider?.default_admin">Make those people admins</label>
+        @if (proof()) { <nw-own-password why="Making admins" /> }
         <button extra type="button" (click)="modal.attempt('try', tryForm)">{{ modal.busy() === 'try' ? 'Testing…' : 'Test' }}</button>
       </nw-modal>
     }
@@ -263,6 +295,15 @@ export class SignInTab {
     void this.data.load();
   }
 
+  /** Whether the open form starts making admins. The server decides again. */
+  readonly proof = signal(false);
+  check(event: Event): void {
+    const data = typed(event);
+    const old = this.editing();
+    const already = old?.enabled && old.auto_register && old.default_admin && old.issuer_url === data.get('issuer_url');
+    this.proof.set(!already && ['enabled', 'auto_register', 'default_admin'].every(name => data.has(name)));
+  }
+
   readonly saveSessions = (data: FormData) => {
     const secure = data.has('cookie_secure');
     if (secure && !this.data.value()!.sessions.cookie_secure && !isSecureContext) {
@@ -274,15 +315,15 @@ export class SignInTab {
   readonly save = (data: FormData) => this.api.send(this.editing() ? 'PUT' : 'POST',
     '/api/ui/admin/providers' + (this.editing() ? '/' + this.editing()!.id : ''), values(data, [], ['enabled', 'auto_register', 'default_admin']));
   readonly remove = () => this.api.send('DELETE', '/api/ui/admin/providers/' + this.removing()!.id);
-  readonly tryForm = (data: FormData) => this.check(String(data.get('issuer_url')));
+  readonly tryForm = (data: FormData) => this.ask(String(data.get('issuer_url')));
 
-  private async check(issuer_url: string): Promise<string> {
+  private async ask(issuer_url: string): Promise<string> {
     return (await this.api.send<{ message: string }>('POST', '/api/ui/admin/providers/test', { issuer_url })).message;
   }
 
   async test(provider: Provider): Promise<void> {
     this.testing.set(true);
-    try { this.toasts.show(`${provider.display_name}: ${await this.check(provider.issuer_url)}`); }
+    try { this.toasts.show(`${provider.display_name}: ${await this.ask(provider.issuer_url)}`); }
     catch (error) { this.toasts.show(`${provider.display_name}: ${messageOf(error)}`, true); }
     finally { this.testing.set(false); }
   }

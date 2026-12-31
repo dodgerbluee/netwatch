@@ -44,7 +44,7 @@ def make_event(mac: str):
             ssid=ssid,
             hostname=hostname,
             oui="Apple",
-            ip="10.40.0.10",
+            ip="192.0.2.40",
             ap_mac="cc:dd:ee:00:11:22",
             rssi=-50,
             is_wired=False,

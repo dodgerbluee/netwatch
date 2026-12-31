@@ -131,7 +131,7 @@ def build_router(settings: Settings) -> APIRouter:
         # An address from single sign-on may look odd. It can stay, so the name can still change.
         email = user.email if body.email.strip() == user.email else clean_email(body.email)
         if (username, email) != (user.username, user.email):
-            await confirm_password(user, body.current_password)
+            await confirm_password(request, body.current_password)
         async with session_scope() as session:
             row = await load_user(session, user.id)
             row.display_name = body.display_name.strip()
@@ -144,7 +144,7 @@ def build_router(settings: Settings) -> APIRouter:
     @router.put("/account/password")
     async def save_password(body: PasswordChange, request: Request) -> dict[str, bool]:
         user = current_user(request)
-        await confirm_password(user, body.current_password)
+        await confirm_password(request, body.current_password)
         new_hash = await checked_hash(body.new_password)
         async with session_scope() as session:
             (await load_user(session, user.id)).password_hash = new_hash
@@ -196,7 +196,7 @@ def build_router(settings: Settings) -> APIRouter:
     @router.post("/account/sso/{provider}")
     async def connect(provider: str, body: Confirmation, request: Request) -> Response:
         user = current_user(request)
-        await confirm_password(user, body.current_password)
+        await confirm_password(request, body.current_password)
         found = require_provider(provider)
         try:
             url, state = await begin(
@@ -212,7 +212,7 @@ def build_router(settings: Settings) -> APIRouter:
     @router.delete("/account/sso")
     async def disconnect(body: Confirmation, request: Request) -> dict[str, bool]:
         user = current_user(request)
-        await confirm_password(user, body.current_password)
+        await confirm_password(request, body.current_password)
         async with session_scope() as session:
             forget_sso(await load_user(session, user.id))
         return {"ok": True}
@@ -220,7 +220,7 @@ def build_router(settings: Settings) -> APIRouter:
     @router.delete("/account")
     async def delete_account(body: Confirmation, request: Request) -> dict[str, bool]:
         user = current_user(request)
-        await confirm_password(user, body.current_password)
+        await confirm_password(request, body.current_password)
         async with session_scope() as session:
             row = await load_user(session, user.id)
             await keep_an_admin(session, leaving=row)

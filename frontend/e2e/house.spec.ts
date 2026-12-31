@@ -329,3 +329,104 @@ test('enforcement asks first', async ({ page }) => {
   await page.getByRole('dialog').getByRole('button', { name: 'Turn off' }).click();
   await expect(control).toHaveAttribute('aria-checked', 'false');
 });
+
+for (const width of [390, 1280]) test(`making an admin asks for your own password at ${width}px`, async ({ page }, testInfo) => {
+  await page.setViewportSize({ width, height: 844 });
+  await signIn(page, '/admin/users');
+  const dialog = page.getByRole('dialog');
+  const mine = dialog.getByLabel('Your current password');
+  const shot = async (name: string) => {
+    expect(await layoutProblems(page)).toEqual([]);
+    await mine.or(dialog.getByText('you have none')).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath(name + '.png') });
+  };
+
+  // An invite: only the admin kind asks.
+  await page.getByRole('button', { name: 'Invite', exact: true }).click();
+  await expect(mine).toHaveCount(0);
+  await dialog.getByLabel('Instance admin').check();
+  await mine.fill('wrong');
+  await dialog.getByRole('button', { name: 'Create link' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('Your current password is not right.');
+  await shot('invite');
+  await mine.fill(PASSWORD);
+  await dialog.getByRole('button', { name: 'Create link' }).click();
+  await expect(page.getByRole('dialog', { name: 'Your invite link' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: /^Cancel invite/ }).first().click();
+  await dialog.getByRole('button', { name: 'Cancel invite' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // A new admin, then another password for them.
+  const name = 'boss' + width;
+  await page.getByRole('button', { name: 'Add user' }).click();
+  await dialog.getByLabel('Username').fill(name);
+  await dialog.getByLabel('Password', { exact: true }).fill('an-invented-password');
+  await expect(mine).toHaveCount(0);
+  await dialog.getByLabel('Instance admin').check();
+  await mine.fill('wrong');
+  await dialog.getByRole('button', { name: 'Add user' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('Your current password is not right.');
+  await shot('add');
+  await mine.fill(PASSWORD);
+  await dialog.getByRole('button', { name: 'Add user' }).click();
+  const row = page.getByRole('button', { name: 'Edit ' + name });
+  await expect(row.getByText('Admin')).toBeVisible();
+  await row.click();
+  await expect(mine).toHaveCount(0);
+  await dialog.getByLabel('New password').fill('another-invented-one');
+  await mine.fill(PASSWORD);
+  await shot('reset');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // Demoting asks nothing, promoting does.
+  await row.click();
+  await dialog.getByLabel('Instance admin').uncheck();
+  await expect(mine).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(row.getByText('Admin')).toHaveCount(0);
+  await row.click();
+  await dialog.getByLabel('Instance admin').check();
+  await mine.fill(PASSWORD);
+  await shot('promote');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(row.getByText('Admin')).toBeVisible();
+  await row.click();
+  await dialog.getByRole('button', { name: 'Delete user' }).click();
+  await page.getByRole('dialog', { name: `Delete ${name}?` }).getByRole('button', { name: 'Delete user' }).click();
+  await expect(row).toHaveCount(0);
+
+  // A provider that makes admins asks too.
+  await page.goto('/admin/sign-in');
+  await page.getByRole('button', { name: 'Add provider' }).click();
+  await dialog.getByLabel('Create accounts for new people').check();
+  await expect(mine).toHaveCount(0);
+  await dialog.getByLabel('Make those people admins').check();
+  await expect(mine).toBeVisible();
+  // On a small screen the form scrolls, and nothing ends up under the buttons.
+  await page.setViewportSize({ width, height: 600 });
+  const hint = dialog.getByText('Making admins needs your own password.');
+  await hint.scrollIntoViewIfNeeded();
+  await expect(hint).toBeInViewport({ ratio: 1 });
+  const buttons = await dialog.getByRole('button', { name: 'Cancel' }).boundingBox();
+  expect((await hint.boundingBox())!.y + 13).toBeLessThan(buttons!.y);
+  await shot('provider');
+});
+
+test('an admin without a password is told who can set one', async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.route('**/api/ui/session', async route => {
+    const response = await route.fetch();
+    const session = await response.json();
+    await route.fulfill({ response, json: { ...session, user: { ...session.user, has_password: false } } });
+  });
+  await signIn(page, '/admin/users');
+  await page.getByRole('button', { name: 'Invite', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Instance admin').check();
+  await expect(dialog.getByText('Ask another administrator to set one')).toBeVisible();
+  await expect(dialog.getByLabel('Your current password')).toHaveCount(0);
+  expect(await layoutProblems(page)).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath('advice.png') });
+});

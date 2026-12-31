@@ -253,8 +253,10 @@ nw-integrations, nw-users, nw-sign-in, nw-logs, nw-backups { display: grid; gap:
 .modal-heading { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; padding: 18px 20px 12px; }
 .modal-heading > div { min-width: 0; overflow-wrap: anywhere; }
 .modal-heading p { margin-top: 5px; color: var(--muted); }
-.modal-body { display: grid; align-content: start; gap: 13px; min-width: 0; min-height: 0; padding: 4px 20px 16px; border: 0; overflow: auto; }
-.modal-body:empty { padding: 0; }
+/* The scroller is a div: browsers do not scroll or clip a fieldset reliably. */
+.modal-body { min-height: 0; padding: 4px 20px 16px; overflow: auto; }
+.modal-body > fieldset { display: grid; align-content: start; gap: 13px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.modal-body:has(> fieldset:empty) { padding: 0; }
 .modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 9px; padding: 13px 20px calc(16px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); }
 .modal-actions .message { flex-basis: 100%; }
 .extra { display: contents; }

@@ -18,7 +18,7 @@ from sqlalchemy import select
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from netwatch.auth.passwords import BusyError, in_turn, verify_password, waste_time
-from netwatch.auth.sessions import get_active_session
+from netwatch.auth.sessions import get_active_session, token_hash
 from netwatch.config import AuthConfig, Settings
 from netwatch.db.models import User
 from netwatch.db.session import session_scope
@@ -48,7 +48,7 @@ MAX_USERNAME = 64
 MAX_PUBLIC_BODY = 16 * 1024
 DEVICE_COOKIE = "netwatch_device"
 ASK_FOR_ONE = (
-    "This account has no password, so Netwatch cannot check that it is you. Ask an administrator "
+    "This account has no password, so Netwatch cannot check that it is you. Ask {} administrator "
     "to set one under Admin > Users. On the server, netwatch reset-password NAME does the same."
 )
 
@@ -299,12 +299,16 @@ def client_address(request: Request) -> str:
     return str(address)
 
 
-async def confirm_password(user: User, password: str) -> None:
-    """Ask again before changing how someone signs in, so a stolen session is not enough."""
+async def confirm_password(request: Request, password: str) -> None:
+    """Ask again before changing how anyone signs in, so a stolen session is not enough."""
+    user = current_user(request)
     if not user.password_hash:
-        raise HTTPException(409, ASK_FOR_ONE)
-    # Only someone signed in to this account gets here, so strangers cannot use these up.
-    counted: Counted = [(by_device, f"signed in {user.id}", ATTEMPTS_PER_ADDRESS)]
+        raise HTTPException(409, ASK_FOR_ONE.format("another" if user.is_admin else "an"))
+    if not password:
+        raise HTTPException(400, "Enter your current password.")
+    # Counted per session, so a stolen one cannot use up what the owner may try in theirs.
+    session = token_hash(request.state.token)
+    counted: Counted = [(by_device, f"signed in {session}", ATTEMPTS_PER_ADDRESS)]
     if not allow_attempt(counted):
         raise HTTPException(429, "Too many attempts. Wait a minute and try again.")
     if not await check_password(counted, password, user.password_hash):

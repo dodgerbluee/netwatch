@@ -80,7 +80,7 @@ export const modalIsOpen = () => openModals.length > 0;
           <div><h2>{{ heading() }}</h2>@if (description()) { <p>{{ description() }}</p> }</div>
           <button class="icon-button" type="button" aria-label="Close dialog" [disabled]="busy()" (click)="requestClose()">×</button>
         </header>
-        <fieldset #body class="modal-body" [disabled]="busy()"><ng-content /></fieldset>
+        <div class="modal-body"><fieldset #body [disabled]="busy()"><ng-content /></fieldset></div>
         <footer class="modal-actions">
           @if (error()) { <p class="message bad" role="alert">{{ error() }}</p> }
           @if (note()) { <p class="message good" role="status">{{ note() }}</p> }

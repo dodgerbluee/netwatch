@@ -127,7 +127,14 @@ account in **Settings → Account**; a matching name or email never connects one
 
 To add someone, use **Admin → Users → Add user**, or **Invite** for a link that works once and
 expires after 7 days. It also stops working when the person who made it is no longer an
-administrator or gets a new password. Only administrators can add, change, or delete policies. Anyone who is
+administrator or gets a new password.
+
+Netwatch asks for your own current password before you add an administrator, make someone one,
+invite one, set a new password for someone else, or let a single sign-on provider make
+administrators. API clients send it as `current_password`. An administrator without a password
+cannot do these.
+
+Only administrators can add, change, or delete policies. Anyone who is
 signed in can approve and block single devices.
 
 Older versions let people in when their name or email matched. An account that has no password,
