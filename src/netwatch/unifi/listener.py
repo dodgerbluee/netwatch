@@ -21,6 +21,7 @@ from typing import Any
 import structlog
 from sqlalchemy import select
 
+from netwatch import health
 from netwatch.config import Settings
 from netwatch.db.models import ConnectionType, Device, SightingEvent
 from netwatch.db.repository import (
@@ -52,13 +53,14 @@ async def run_unifi_listener(settings: Settings) -> None:
 
     async with UnifiClient(settings.unifi) as unifi:
         await _seed_active_clients(unifi, bootstrap_until)
+    health.ok("unifi-listener")
 
     # Pull friendly aliases right after the snapshot so the UI shows good
     # names from the very first page load. Uses its own UniFi session so
     # we don't share the long-lived WebSocket client.
     try:
         await sync_unifi_aliases(settings)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.warning("unifi.alias_sync.bootstrap_failed", error=repr(exc))
 
     async with UnifiClient(settings.unifi) as unifi:
@@ -116,16 +118,14 @@ async def _seed_active_clients(unifi: UnifiClient, bootstrap_until: float) -> No
 # ---------------------------------------------------------------------------
 
 
-async def _ws_loop(
-    unifi: UnifiClient, engine: PolicyEngine, bootstrap_until: float
-) -> None:
+async def _ws_loop(unifi: UnifiClient, engine: PolicyEngine, bootstrap_until: float) -> None:
     async for raw in unifi.stream_events():
         evt = normalize(raw)
         if evt is None:
             continue
         try:
             await _handle_event(evt, engine, bootstrap_until)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # One bad event must not restart the listener (and its grace period).
             log.warning("event.failed", mac=evt.mac, error=repr(exc))
 
@@ -150,7 +150,9 @@ async def _reconcile_loop(
             empty_polls = await _reconcile_once(
                 settings, unifi, engine, bootstrap_until, empty_polls=empty_polls
             )
-        except Exception as exc:  # noqa: BLE001
+            health.ok("unifi-listener")
+        except Exception as exc:
+            health.failed("unifi-listener", health.describe(exc))
             log.warning("unifi.reconcile.failed", error=repr(exc))
 
 
@@ -262,7 +264,7 @@ async def _alias_resync_loop(settings: Settings, *, interval_seconds: int) -> No
         await asyncio.sleep(interval_seconds)
         try:
             await sync_unifi_aliases(settings)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.warning("unifi.alias_sync.periodic_failed", error=repr(exc))
 
 
@@ -271,9 +273,7 @@ async def _alias_resync_loop(settings: Settings, *, interval_seconds: int) -> No
 # ---------------------------------------------------------------------------
 
 
-async def _handle_event(
-    evt: NetworkEvent, engine: PolicyEngine, bootstrap_until: float
-) -> None:
+async def _handle_event(evt: NetworkEvent, engine: PolicyEngine, bootstrap_until: float) -> None:
     in_grace = time.monotonic() < bootstrap_until
     structlog.contextvars.bind_contextvars(mac=evt.mac, ssid=evt.ssid, event=str(evt.event))
     try:

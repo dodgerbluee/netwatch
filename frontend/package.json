@@ -1,6 +1,7 @@
 {
   "name": "netwatch-ui",
   "private": true,
+  "license": "SEE LICENSE IN ../LICENSE",
   "scripts": {
     "build": "ng build",
     "test:e2e": "playwright test"

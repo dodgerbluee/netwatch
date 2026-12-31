@@ -3,7 +3,8 @@ name = "netwatch"
 version = "0.2.2-dev"
 description = "WiFi device watcher: UniFi events -> SQLite + Home Assistant via MQTT, with auto-block policy and a web UI"
 requires-python = ">=3.12"
-license = { text = "TBD" }
+license = "LicenseRef-PolyForm-Noncommercial-1.0.0"
+license-files = ["LICENSE", "NOTICE"]
 authors = [{ name = "dodgerbluee" }]
 readme = "README.md"
 
@@ -21,7 +22,6 @@ dependencies = [
     # db
     "sqlalchemy[asyncio] >=2.0,<3",
     "aiosqlite >=0.20,<1",
-    "alembic >=1.13,<2",
 
     # http / unifi
     "httpx >=0.27,<1",
@@ -32,7 +32,7 @@ dependencies = [
 
     # auth
     "argon2-cffi >=23.1,<26",
-    "itsdangerous >=2.2,<3",
+    "cryptography >=43",
     "authlib >=1.3,<2",
 
     # logging
@@ -87,6 +87,9 @@ select = [
 ignore = [
     "S101",  # asserts in tests are fine
     "S104",  # binding to 0.0.0.0 is intentional in containers
+    # FastAPI, pydantic and SQLAlchemy read annotations at runtime, so imports used
+    # only in annotations must stay real imports.
+    "TC001", "TC002", "TC003",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -99,7 +102,7 @@ warn_unused_ignores = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["aiomqtt.*", "alembic.*"]
+module = ["aiomqtt.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

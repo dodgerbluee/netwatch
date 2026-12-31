@@ -1,47 +1,17 @@
-import { Component, CUSTOM_ELEMENTS_SCHEMA, computed, signal } from '@angular/core';
-import { DatePipe, NgTemplateOutlet, TitleCasePipe } from '@angular/common';
+import { Component, computed, inject, signal } from '@angular/core';
+import { DatePipe, NgTemplateOutlet } from '@angular/common';
 import { bootstrapApplication } from '@angular/platform-browser';
-
-interface Device {
-  mac: string;
-  name: string;
-  hostname: string;
-  oui: string;
-  owner: string;
-  kind: string;
-  status: string;
-  controller_blocked: boolean;
-  remembered: boolean;
-  is_online: boolean;
-  connection_type: string;
-  last_ssid: string;
-  last_ip: string;
-  last_ap_mac: string;
-  first_seen_at: string;
-  last_seen_at: string | null;
-  allowed_ssids: string[];
-  denied_ssids: string[];
-  notes: string;
-}
-
-interface Policy {
-  id: number;
-  ssid: string;
-  internal_name: string;
-  vlan: number | null;
-  allow_kinds: string[];
-  allow_owners: string[];
-  auto_block_unknown: boolean;
-  block_wrong_ssid: boolean;
-  description: string;
-}
+import { Admin } from './admin';
+import { Api, messageOf } from './api';
+import { Device, DeviceForm, KINDS, Mutation, Policy, PolicyForm, hasNetwork, nameOf } from './devices';
+import { Settings } from './settings';
+import { Shell } from './shell';
+import { Confirm, Row, ToastList, Toasts, closeModals, modalIsOpen } from './ui';
 
 interface Inventory {
   devices: Device[];
   policies: Policy[];
   owners: string[];
-  enforcement: boolean;
-  user: string;
 }
 
 interface Sighting {
@@ -73,11 +43,6 @@ interface Detail {
   actions: Action[];
 }
 
-interface Mutation {
-  ok: boolean;
-  controller_ok: boolean | null;
-}
-
 interface Verification {
   blocked: number;
   corrected: number;
@@ -88,22 +53,25 @@ interface Confirmation {
   title: string;
   description: string;
   label: string;
-  run: () => void;
+  danger: boolean;
+  run: () => Promise<unknown>;
 }
 
 @Component({
   selector: 'nw-app',
-  imports: [DatePipe, NgTemplateOutlet, TitleCasePipe],
-  schemas: [CUSTOM_ELEMENTS_SCHEMA],
+  imports: [Admin, Confirm, DatePipe, DeviceForm, NgTemplateOutlet, PolicyForm, Row, Settings, Shell, ToastList],
   templateUrl: './app.html',
 })
 class App {
+  private readonly api = inject(Api);
+  private readonly toasts = inject(Toasts);
   private loadController?: AbortController;
   private readonly path = location.pathname.replace(/\/$/, '') || '/';
-  readonly page = this.path.startsWith('/device/') ? '/device' : this.path;
+  readonly page = ['/device', '/settings', '/admin'].find(page => this.path.startsWith(page + '/')) ?? this.path;
   readonly headings: Record<string, string> = {
     '/': 'Devices', '/networks': 'Networks', '/policies': 'Policies',
     '/history': 'Activity', '/mqtt': 'Activity', '/device': 'Device',
+    '/settings': 'Settings', '/admin': 'Admin',
   };
   readonly filters = signal(new URLSearchParams(location.search));
   readonly inventory = signal<Inventory | null>(null);
@@ -113,11 +81,16 @@ class App {
   readonly loading = signal(true);
   readonly busy = signal(false);
   readonly error = signal('');
-  readonly authLink = signal('');
+  readonly authLink = this.api.authLink;
+  readonly session = this.api.session;
   readonly notice = signal('');
   readonly mutationError = signal('');
   readonly confirm = signal<Confirmation | null>(null);
-  readonly kinds = ['unknown', 'personal', 'iot', 'camera', 'infrastructure'];
+  readonly deviceForm = signal<'' | 'approve' | 'edit'>('');
+  readonly isAdmin = computed(() => !!this.session()?.user.is_admin);
+  readonly policyForm = signal<Policy | 'new' | null>(null);
+  readonly kinds = KINDS;
+  readonly tabs = [['overview', 'Overview'], ['access', 'Access'], ['activity', 'Activity']];
   readonly statusLabels: Record<string, string> = {
     known: 'Approved', unapproved: 'Needs review', flagged: 'Flagged', blocked: 'Blocked',
   };
@@ -186,11 +159,22 @@ class App {
 
   constructor() {
     document.title = `${this.headings[this.page] || 'Netwatch'} · Netwatch`;
-    addEventListener('popstate', () => {
+    let address = location.href;
+    addEventListener('popstate', () => void (async () => {
+      if (modalIsOpen()) {
+        // Back while a form is open: stay put until the person decides.
+        const wanted = location.href;
+        history.pushState(null, '', address);
+        if (!await closeModals()) return;
+        history.replaceState(null, '', wanted);
+      }
+      address = location.href;
       const oldMac = this.param('mac');
       this.filters.set(new URLSearchParams(location.search));
       if (this.page === '/history' && oldMac !== this.param('mac')) void this.load();
-    });
+    })());
+    addEventListener('pointerdown', () => address = location.href, true);
+    addEventListener('keydown', () => address = location.href, true);
     void this.load();
   }
 
@@ -232,8 +216,13 @@ class App {
     this.pageLimit.set(50);
   }
 
-  deviceName(device: Device): string {
-    return device.name || device.hostname || 'Unnamed device';
+  readonly deviceName = nameOf;
+  readonly hasNetwork = hasNetwork;
+
+  /** policy_violation -> Policy violation */
+  words(value: string): string {
+    const words = value.replaceAll('_', ' ');
+    return words.charAt(0).toUpperCase() + words.slice(1);
   }
 
   deviceUrl(mac: string): string {
@@ -247,28 +236,6 @@ class App {
     return ['/', '/networks', '/history', '/mqtt'].includes(path) && !/[\\\r\n]/.test(back) ? back : '/';
   }
 
-  async request<T>(url: string, options?: RequestInit): Promise<T> {
-    const response = await fetch(url, { ...options, headers: { ...options?.headers, Accept: 'application/json' } });
-    const isJson = response.headers.get('content-type')?.includes('application/json');
-    options?.signal?.throwIfAborted();
-    if (response.status === 401 || response.redirected) {
-      const payload = isJson ? await response.json() : null;
-      options?.signal?.throwIfAborted();
-      if (payload?.error === 'setup required' || new URL(response.url).pathname === '/setup') {
-        this.authLink.set('/setup');
-        throw new Error('Create an administrator account to get started.');
-      }
-      this.authLink.set('/login?next=' + encodeURIComponent(location.pathname + location.search));
-      throw new Error('Your session has ended. Sign in to continue.');
-    }
-    if (!response.ok) {
-      const payload = isJson ? await response.json() : null;
-      throw new Error(typeof payload?.detail === 'string' ? payload.detail : 'The request failed. Please try again.');
-    }
-    if (!isJson) throw new Error('The server returned an unexpected response.');
-    return response.json();
-  }
-
   async load(): Promise<void> {
     this.loadController?.abort();
     const controller = new AbortController();
@@ -278,27 +245,41 @@ class App {
     this.error.set('');
     this.authLink.set('');
     try {
+      if (this.page === '/settings' || this.page === '/admin') {
+        await this.api.refreshSession(controller.signal);
+        if (this.page === '/admin' && !this.session()?.user.is_admin) throw new Error('Only administrators can open Admin.');
+        return;
+      }
       const detail = this.page === '/device'
-        ? this.request<Detail>('/api/ui/device/' + this.path.slice('/device/'.length), options)
+        ? this.api.request<Detail>('/api/ui/device/' + this.path.slice('/device/'.length), options)
         : null;
       const query = this.param('mac') ? '?mac=' + encodeURIComponent(this.param('mac')) : '';
       const sightings = this.page === '/history'
-        ? this.request<Sighting[]>('/api/ui/history' + query, options) : [];
-      const actions = this.page === '/mqtt' ? this.request<Action[]>('/api/ui/mqtt', options) : [];
+        ? this.api.request<Sighting[]>('/api/ui/history' + query, options) : [];
+      const actions = this.page === '/mqtt' ? this.api.request<Action[]>('/api/ui/mqtt', options) : [];
       const [inventory, device, history, events] = await Promise.all([
-        this.request<Inventory>('/api/ui/inventory', options), detail, sightings, actions,
+        this.api.request<Inventory>('/api/ui/inventory', options), detail, sightings, actions,
+        this.api.refreshSession(controller.signal),
       ]);
       if (controller.signal.aborted) return;
       this.inventory.set(inventory);
       this.detail.set(device);
       this.sightings.set(history);
       this.actions.set(events);
+      const linked = this.isAdmin() && this.page === '/policies' && inventory.policies.find(policy => policy.ssid === this.param('ssid'));
+      if (linked) {
+        this.setParam('ssid', '', true);
+        this.policyForm.set(linked);
+      }
     } catch (error) {
       if (!controller.signal.aborted) {
-        this.error.set(error instanceof Error ? error.message : 'Unable to load this view.');
+        this.error.set(messageOf(error));
       }
     } finally {
-      if (!controller.signal.aborted) this.loading.set(false);
+      if (!controller.signal.aborted) {
+        this.loading.set(false);
+        this.showTab();
+      }
     }
   }
 
@@ -312,16 +293,13 @@ class App {
     this.mutationError.set('');
     const macs = devices.map(device => device.mac);
     try {
-      await this.request('/api/ui/remember', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ macs, remembered }),
-      });
+      await this.api.send('POST', '/api/ui/remember', { macs, remembered });
       const changed = new Set(macs);
       const apply = (device: Device) => changed.has(device.mac) ? { ...device, remembered } : device;
       this.inventory.update(value => value && { ...value, devices: value.devices.map(apply) });
       this.detail.update(value => value && { ...value, device: apply(value.device) });
     } catch (error) {
-      this.mutationError.set(error instanceof Error ? error.message : 'Unable to update devices.');
+      this.mutationError.set(messageOf(error));
     } finally {
       this.busy.set(false);
     }
@@ -333,7 +311,7 @@ class App {
     this.notice.set('');
     this.mutationError.set('');
     try {
-      const result = await this.request<Verification>('/api/ui/verify', { method: 'POST' });
+      const result = await this.api.request<Verification>('/api/ui/verify', { method: 'POST' });
       await this.load();
       const active = result.blocked_but_active.map(mac => this.names().get(mac) || mac);
       this.notice.set(
@@ -341,7 +319,7 @@ class App {
         (result.corrected ? `Corrected ${result.corrected} out-of-date here.` : 'Netwatch already matched.') +
         (active.length ? ` Still connected despite the block: ${active.join(', ')}.` : ''));
     } catch (error) {
-      this.mutationError.set(error instanceof Error ? error.message : 'Unable to verify with UniFi.');
+      this.mutationError.set(messageOf(error));
     } finally {
       this.busy.set(false);
     }
@@ -354,79 +332,57 @@ class App {
     void this.load();
   }
 
-  submitDevice(event: SubmitEvent, action: string): void {
-    event.preventDefault();
-    const data = new FormData(event.target as HTMLFormElement);
-    void this.mutateDevice(action, data);
-  }
-
-  deviceAction(dialog: HTMLDialogElement, action: string, ssid = ''): void {
+  deviceAction(action: string, ssid = ''): void {
     const device = this.detail()?.device;
     if (!device) return;
+    const name = nameOf(device);
+    const network = this.approvalNetworks(device).find(item => item.ssid === ssid)?.label ?? ssid;
     const data = new FormData();
     if (ssid) data.set('ssid', ssid);
-    const run = () => void this.mutateDevice(action, data);
-    const confirmations: Record<string, [string, string, string]> = {
-      block: ['Block device?', 'UniFi will block this device on all networks. Its approval will be kept.', 'Block device'],
-      unblock: ['Unblock device?', 'Netwatch will restore access to its permitted networks and verify that UniFi cleared the global block.', 'Unblock device'],
-      unapprove: ['Revoke approval?', 'This clears the owner, device type, and allowed networks. Netwatch will also request a block in UniFi.', 'Revoke approval'],
-      'block-ssid': ['Remove network access?', `This denies access to ${ssid}. Other networks keep their current access rules.`, 'Remove access'],
-      'allow-all-ssids': ['Allow all networks?', 'This approves the device, allows it on every listed network, and requests an unblock in UniFi.', 'Allow all networks'],
-      'allow-ssid': ['Allow network access?', `This approves the device, adds ${ssid} to its allowed networks, and requests an unblock in UniFi.`, 'Allow access'],
-    };
-    const message = confirmations[action];
-    if (!message) {
-      run();
-      return;
-    }
-    this.confirm.set({ title: message[0], description: message[1], label: message[2], run });
-    requestAnimationFrame(() => {
-      dialog.showModal();
-      dialog.querySelector('button')?.focus();
+    const [title, description, label] = ({
+      block: [`Block ${name}?`, 'UniFi will block this device on all networks. Its approval will be kept.', 'Block device'],
+      unblock: [`Unblock ${name}?`, 'Netwatch will restore access to its permitted networks and verify that UniFi cleared the global block.', 'Unblock device'],
+      unapprove: [`Revoke approval of ${name}?`, 'This clears the owner, device type, and allowed networks. Netwatch will also request a block in UniFi.', 'Revoke approval'],
+      'block-ssid': [`Remove ${name} from ${network}?`, 'Other networks keep their current access rules.', 'Remove access'],
+      'allow-all-ssids': [`Allow ${name} on all networks?`, 'This approves the device, allows it on every listed network, and requests an unblock in UniFi.', 'Allow all networks'],
+      'allow-ssid': [`Allow ${name} on ${network}?`, 'This approves the device, adds the network, and requests an unblock in UniFi.', 'Allow access'],
+    } as Record<string, string[]>)[action];
+    this.confirm.set({
+      title, description, label,
+      danger: ['block', 'unapprove', 'block-ssid'].includes(action),
+      run: async () => this.deviceChanged((await this.api.send<Mutation>(
+        'POST', '/devices/' + encodeURIComponent(device.mac) + '/' + action, data)).controller_ok),
     });
   }
 
-  async mutateDevice(action: string, data: FormData): Promise<void> {
-    const device = this.detail()?.device;
-    if (!device || this.busy()) return;
-    this.busy.set(true);
-    this.notice.set('');
-    this.mutationError.set('');
-    try {
-      const response = await this.request<Mutation>('/devices/' + encodeURIComponent(device.mac) + '/' + action, { method: 'POST', body: data });
-      this.notice.set(response.controller_ok === false
-        ? 'UniFi did not confirm this change. Check the device status below before retrying.'
-        : response.controller_ok === true ? 'Device updated. UniFi verified the change.'
-          : action === 'owner' || action === 'rename' ? 'Device updated.'
-            : 'Device updated in Netwatch. No UniFi controller is configured.');
-      await this.load();
-    } catch (error) {
-      this.mutationError.set(error instanceof Error ? error.message : 'Unable to update device.');
-    } finally {
-      this.busy.set(false);
-    }
+  /** A change UniFi did not confirm stays on the page; the rest is a passing message. */
+  deviceChanged(controllerOk: boolean | null): void {
+    this.deviceForm.set('');
+    this.confirm.set(null);
+    this.mutationError.set(controllerOk === false
+      ? 'UniFi did not confirm this change. Check the device status below before retrying.' : '');
+    if (controllerOk === true) this.toasts.show('Device updated. UniFi verified the change.');
+    if (controllerOk === null) this.toasts.show('Device updated in Netwatch.');
+    void this.load();
   }
 
-  async savePolicy(event: SubmitEvent, ssid: string, feedback: HTMLElement): Promise<void> {
-    event.preventDefault();
-    if (this.busy()) return;
-    this.busy.set(true);
-    feedback.textContent = 'Saving…';
-    try {
-      await this.request('/policies/' + encodeURIComponent(ssid), {
-        method: 'POST', body: new FormData(event.target as HTMLFormElement),
-      });
-      feedback.textContent = 'Policy saved.';
-      try {
-        this.inventory.set(await this.request<Inventory>('/api/ui/inventory'));
-      } catch {
-        feedback.textContent = 'Policy saved. Refresh the page to see the updated policy.';
-      }
-    } catch (error) {
-      feedback.textContent = error instanceof Error ? error.message : 'Unable to save policy.';
-    } finally {
-      this.busy.set(false);
-    }
+  policyChanged(message: string): void {
+    this.policyForm.set(null);
+    this.confirm.set(null);
+    this.toasts.show(message);
+    void this.load();
+  }
+
+  deletePolicy(policy: Policy): void {
+    const name = policy.internal_name || policy.ssid;
+    this.confirm.set({
+      title: `Delete ${name}?`, label: 'Delete policy', danger: true,
+      description: 'Netwatch stops checking this network. Devices keep their approvals, and devices that are blocked now stay blocked until you unblock them.',
+      run: async () => {
+        await this.api.send('DELETE', '/policies/' + encodeURIComponent(policy.ssid));
+        this.policyChanged('Policy deleted.');
+      },
+    });
   }
 
   approvalNetworks(device: Device): { ssid: string; label: string }[] {
@@ -438,8 +394,26 @@ class App {
     return [...options].map(([ssid, label]) => ({ ssid, label }));
   }
 
-  hasNetwork(device: Device, ssid: string): boolean {
-    return (device.allowed_ssids ?? []).some(value => value.toLowerCase() === ssid.toLowerCase());
+  policySummary(policy: Policy): string {
+    return [policy.internal_name && policy.ssid, policy.vlan && 'VLAN ' + policy.vlan, policy.description].filter(Boolean).join(' · ');
+  }
+
+  /** On a phone the tabs scroll sideways, so bring the current one into view. */
+  private showTab(): void {
+    setTimeout(() => document.querySelector('.tabbar [aria-current]')?.scrollIntoView({ block: 'nearest', inline: 'center' }));
+  }
+
+  tabUrl(tab: string): string {
+    const params = new URLSearchParams(this.filters());
+    if (tab === 'overview') params.delete('tab');
+    else params.set('tab', tab);
+    return location.pathname + (params.size ? '?' + params : '');
+  }
+
+  openTab(event: MouseEvent, tab: string): void {
+    if (event.ctrlKey || event.metaKey || event.shiftKey) return;
+    event.preventDefault();
+    this.setParam('tab', tab === 'overview' ? '' : tab);
   }
 
   networkName(device: Device): string {

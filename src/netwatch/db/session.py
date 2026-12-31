@@ -9,14 +9,23 @@ We expose:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
-from sqlalchemy import event
+from sqlalchemy import Connection, event
 from sqlalchemy.engine import Engine  # noqa: F401  re-exported for type clarity
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from netwatch.config import Settings
+from netwatch.db import migrate
 from netwatch.db.models import Base
 from netwatch.logging import get_logger
 
@@ -37,6 +46,12 @@ async def init_db(settings: Settings) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     log.info("db.open", data_dir=str(data_dir), path=str(db_path), url=db_url)
 
+    version = migrate.stored_version(db_path)
+    if version is not None and version < migrate.LATEST:
+        await asyncio.to_thread(migrate.back_up, db_path, version)
+    elif version is not None and version > migrate.LATEST:
+        log.warning("db.newer_than_netwatch", schema=version, supported=migrate.LATEST)
+
     _engine = create_async_engine(
         db_url,
         echo=False,
@@ -45,57 +60,106 @@ async def init_db(settings: Settings) -> None:
     )
 
     @event.listens_for(_engine.sync_engine, "connect")
-    def _set_sqlite_pragmas(dbapi_conn: object, _: object) -> None:  # pragma: no cover
-        cur = dbapi_conn.cursor()  # type: ignore[attr-defined]
+    def _set_sqlite_pragmas(dbapi_conn: Any, _: object) -> None:  # pragma: no cover
+        cur = dbapi_conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA synchronous=NORMAL")
         cur.execute("PRAGMA foreign_keys=ON")
+        # Deleted text is overwritten, so a replaced password does not linger in the file.
+        cur.execute("PRAGMA secure_delete=ON")
         cur.close()
 
     async with _engine.begin() as conn:
+        # Python's driver does not open a transaction for schema changes itself.
+        await conn.exec_driver_sql("BEGIN IMMEDIATE")
         await conn.run_sync(Base.metadata.create_all)
-        await conn.run_sync(_add_missing_columns)
+        if version is None:
+            await conn.run_sync(migrate.mark_new)
+        else:
+            await conn.run_sync(_add_missing_columns)
+            await conn.run_sync(migrate.upgrade, version)
 
     _session_factory = async_sessionmaker(_engine, expire_on_commit=False)
 
-    from netwatch.db.seed import seed_default_policies_if_empty
-
-    await seed_default_policies_if_empty()
-
     from netwatch.auth.bootstrap import ensure_cookie_secret
 
-    ensure_cookie_secret(settings)
+    await ensure_cookie_secret(settings)
+    try:
+        await _encrypt_plain_secrets(settings)
+    except DBAPIError as exc:
+        # A full disk, usually. Watching the network matters more, so start anyway.
+        log.error(
+            "db.clean_up.failed",
+            error=str(exc.orig),
+            effect="Old passwords may still be readable in the database file. Free some disk "
+            "space and restart. Netwatch tries again at every start.",
+        )
 
     # Load DB-backed config into the settings object.
     await settings.load_from_db()
 
     from netwatch.auth.oidc import registry as oidc_registry
 
-    await oidc_registry.reload()
+    await oidc_registry.reload(settings.secret_box)
+
+    from netwatch.auth.access import report_locked_out
+
+    await report_locked_out()
 
 
-def _add_missing_columns(conn: object) -> None:
+async def _encrypt_plain_secrets(settings: Settings) -> None:
+    """Earlier versions and imported snapshots hold passwords in plain text."""
+    from sqlalchemy import select
+
+    from netwatch.config import SECRET_FIELDS
+    from netwatch.db.models import AppConfig, OAuthProvider
+
+    box = settings.secret_box
+    async with session_scope() as session:
+        for row in (await session.scalars(select(AppConfig))).all():
+            fields = SECRET_FIELDS.get(row.key, ())
+            sealed = {
+                key: box.seal(value) if key in fields and isinstance(value, str) else value
+                for key, value in row.value.items()
+            }
+            if sealed != row.value:
+                row.value = sealed
+                await session.merge(AppConfig(key=migrate.SCRUB, value={}))
+        for provider in (await session.scalars(select(OAuthProvider))).all():
+            secret = box.seal(provider.client_secret)
+            if secret != provider.client_secret:
+                provider.client_secret = secret
+                await session.merge(AppConfig(key=migrate.SCRUB, value={}))
+        await session.flush()
+        pending = await session.get(AppConfig, migrate.SCRUB)
+    if pending is not None:
+        # Rewrite the file and empty the WAL, so the plain text is really gone. The row
+        # goes last: if Netwatch stops halfway, the next start does this again.
+        async with get_engine().connect() as conn:
+            await conn.exec_driver_sql("VACUUM")
+            await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        async with session_scope() as session:
+            await session.delete(pending)
+
+
+def _add_missing_columns(conn: Connection) -> None:
     """Best-effort schema migration for new columns on existing tables."""
     from sqlalchemy import text
 
     from netwatch.mac import normalize_mac
 
-    columns = {row[1] for row in conn.execute(text("PRAGMA table_info(devices)"))}  # type: ignore[attr-defined]
+    columns = {row[1] for row in conn.execute(text("PRAGMA table_info(devices)"))}
     if "controller_blocked" not in columns:
-        conn.execute(text(  # type: ignore[attr-defined]
-            "ALTER TABLE devices ADD COLUMN controller_blocked BOOLEAN NOT NULL DEFAULT 0"
-        ))
+        conn.execute(
+            text("ALTER TABLE devices ADD COLUMN controller_blocked BOOLEAN NOT NULL DEFAULT 0")
+        )
     if "denied_ssids" not in columns:
-        conn.execute(text(  # type: ignore[attr-defined]
-            "ALTER TABLE devices ADD COLUMN denied_ssids JSON NOT NULL DEFAULT '[]'"
-        ))
+        conn.execute(text("ALTER TABLE devices ADD COLUMN denied_ssids JSON NOT NULL DEFAULT '[]'"))
     if "remembered" not in columns:
-        conn.execute(text(  # type: ignore[attr-defined]
-            "ALTER TABLE devices ADD COLUMN remembered BOOLEAN NOT NULL DEFAULT 0"
-        ))
+        conn.execute(text("ALTER TABLE devices ADD COLUMN remembered BOOLEAN NOT NULL DEFAULT 0"))
     # Trust the deployed status over the stale is_blocked column left by the
     # reverted migration. Replaying this step is harmless after conversion.
-    conn.execute(  # type: ignore[attr-defined]
+    conn.execute(
         text("""
         UPDATE devices
         SET controller_blocked = 1,
@@ -106,50 +170,42 @@ def _add_missing_columns(conn: object) -> None:
                 ORDER BY created_at DESC, id DESC LIMIT 1
             ) = 'notify_wrong_ssid' THEN 'known' ELSE 'unapproved' END
         WHERE status = 'blocked'
-    """))
+    """)
+    )
 
     try:
-        cols = {
-            row[1]
-            for row in conn.execute(text("PRAGMA table_info(devices)")).fetchall()  # type: ignore[union-attr]
-        }
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(devices)")).fetchall()}
         if "connection_type" not in cols:
-            conn.execute(text("ALTER TABLE devices ADD COLUMN connection_type VARCHAR(16) DEFAULT 'unknown'"))  # type: ignore[union-attr]
+            conn.execute(
+                text("ALTER TABLE devices ADD COLUMN connection_type VARCHAR(16) DEFAULT 'unknown'")
+            )
             log.info("db.migrate.added_column", table="devices", column="connection_type")
         _canonicalize_mac_rows(conn, normalize_mac)
 
         policy_cols = {
-            row[1]
-            for row in conn.execute(text("PRAGMA table_info(policies)")).fetchall()  # type: ignore[union-attr]
+            row[1] for row in conn.execute(text("PRAGMA table_info(policies)")).fetchall()
         }
         if "block_wrong_ssid" not in policy_cols:
-            conn.execute(text("ALTER TABLE policies ADD COLUMN block_wrong_ssid BOOLEAN DEFAULT 0"))  # type: ignore[union-attr]
+            conn.execute(text("ALTER TABLE policies ADD COLUMN block_wrong_ssid BOOLEAN DEFAULT 0"))
             log.info("db.migrate.added_column", table="policies", column="block_wrong_ssid")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.warning("db.migrate.failed", error=repr(exc))
 
 
-def _canonicalize_mac_rows(
-    conn: object, normalize_mac: Callable[[str], str]
-) -> None:
+def _canonicalize_mac_rows(conn: Connection, normalize_mac: Callable[[str], str]) -> None:
     """Collapse legacy MAC spellings onto lowercase colon-separated keys."""
 
     from sqlalchemy import text
 
-    device_rows = conn.execute(text("SELECT mac FROM devices")).fetchall()  # type: ignore[union-attr]
+    device_rows = conn.execute(text("SELECT mac FROM devices")).fetchall()
     groups: dict[str, list[str]] = {}
     for (mac,) in device_rows:
-        canonical = normalize_mac(mac)
-        groups.setdefault(canonical, []).append(mac)
+        canonical = normalize_mac(str(mac))
+        groups.setdefault(canonical, []).append(str(mac))
 
-    device_cols = [
-        row[1]
-        for row in conn.execute(text("PRAGMA table_info(devices)")).fetchall()  # type: ignore[union-attr]
-    ]
+    device_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(devices)")).fetchall()]
     quoted_cols = ", ".join(f'"{col}"' for col in device_cols)
-    select_cols = ", ".join(
-        ":canonical" if col == "mac" else f'"{col}"' for col in device_cols
-    )
+    select_cols = ", ".join(":canonical" if col == "mac" else f'"{col}"' for col in device_cols)
 
     changed = 0
     for canonical, macs in groups.items():
@@ -158,9 +214,9 @@ def _canonicalize_mac_rows(
 
         keeper = canonical if canonical in macs else macs[0]
         if canonical not in macs:
-            conn.execute(  # type: ignore[union-attr]
+            conn.execute(
                 text(
-                    f"INSERT INTO devices ({quoted_cols}) "
+                    f"INSERT INTO devices ({quoted_cols}) "  # noqa: S608
                     f"SELECT {select_cols} FROM devices WHERE mac = :keeper"
                 ),
                 {"canonical": canonical, "keeper": keeper},
@@ -169,15 +225,15 @@ def _canonicalize_mac_rows(
         for mac in macs:
             if mac == canonical:
                 continue
-            conn.execute(  # type: ignore[union-attr]
+            conn.execute(
                 text("UPDATE sightings SET mac = :canonical WHERE mac = :mac"),
                 {"canonical": canonical, "mac": mac},
             )
-            conn.execute(  # type: ignore[union-attr]
+            conn.execute(
                 text("UPDATE actions SET mac = :canonical WHERE mac = :mac"),
                 {"canonical": canonical, "mac": mac},
             )
-            conn.execute(  # type: ignore[union-attr]
+            conn.execute(
                 text("DELETE FROM devices WHERE mac = :mac"),
                 {"mac": mac},
             )

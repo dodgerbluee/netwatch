@@ -53,11 +53,11 @@ async def test_only_admins_can_export_or_import_the_database(app):
             "/import", data={"confirm": "REPLACE"}, files={"snapshot": ("x.db", b"x")}
         )
         assert upload.status_code == 403
-        assert "Export database" not in (await client.get("/settings")).text
+        assert (await client.get("/api/ui/session")).json()["user"]["is_admin"] is False
     async with browser(app) as client:
         await login(client, "admin")
         assert (await client.get("/export")).content.startswith(b"SQLite format 3")
-        assert "Export database" in (await client.get("/settings")).text
+        assert (await client.get("/api/ui/session")).json()["user"]["is_admin"] is True
 
 
 @pytest.mark.parametrize(
@@ -103,14 +103,23 @@ async def user_id(username):
         return await session.scalar(select(User.id).where(User.username == username))
 
 
+def profile(username, password=PASSWORD):
+    return {"username": username, "current_password": password}
+
+
 async def test_user_can_change_own_username(app):
     async with browser(app) as client:
-        assert (await client.post("/settings/username", data={"new_username": "x1"})).is_redirect
+        url = "/api/ui/account/profile"
+        assert (await client.put(url, json=profile("x1"))).is_redirect
         await login(client, "viewer")
-        response = await client.post("/settings/username", data={"new_username": " NewName "})
+        assert (await client.put(url, json=profile("newname", "wrong"))).status_code == 400
+        response = await client.put(url, json=profile(" NewName "))
         assert response.status_code == 200
         # The current session survives the rename.
-        assert 'value="newname"' in (await client.get("/settings")).text
+        assert (await client.get("/api/ui/session")).json()["user"]["username"] == "newname"
+        # A name for display needs no password.
+        body = {"username": "newname", "display_name": "New"}
+        assert (await client.put(url, json=body)).status_code == 200
     async with browser(app) as client:
         assert (await login(client, "viewer")).status_code == 401
         assert (await login(client, "newname")).status_code == 303
@@ -120,16 +129,16 @@ async def test_only_admins_can_rename_other_users(app):
     target = await user_id("admin")
     async with browser(app) as client:
         await login(client, "viewer")
-        url = f"/settings/users/{target}/username"
-        assert (await client.post(url, data={"new_username": "owned"})).status_code == 403
+        url = f"/api/ui/admin/users/{target}"
+        assert (await client.put(url, json={"username": "owned"})).status_code == 403
     assert await user_id("admin") == target
 
     target = await user_id("viewer")
     async with browser(app) as client:
         await login(client, "admin")
-        url = f"/settings/users/{target}/username"
-        assert (await client.post(url, data={"new_username": "renamed"})).status_code == 200
-        missing = await client.post("/settings/users/999/username", data={"new_username": "abc"})
+        url = f"/api/ui/admin/users/{target}"
+        assert (await client.put(url, json={"username": "renamed"})).status_code == 200
+        missing = await client.put("/api/ui/admin/users/999", json={"username": "abc"})
         assert missing.status_code == 404
     assert await user_id("renamed") == target
 
@@ -138,6 +147,6 @@ async def test_only_admins_can_rename_other_users(app):
 async def test_invalid_or_taken_usernames_are_rejected(app, name):
     async with browser(app) as client:
         await login(client, "viewer")
-        response = await client.post("/settings/username", data={"new_username": name})
-        assert response.status_code == 400
+        response = await client.put("/api/ui/account/profile", json=profile(name))
+        assert response.status_code == (409 if name == "ADMIN" else 400)
     assert await user_id("viewer") is not None

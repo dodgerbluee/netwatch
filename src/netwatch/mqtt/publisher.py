@@ -9,6 +9,7 @@ from typing import Any
 import aiomqtt
 from sqlalchemy import func, select
 
+from netwatch import health
 from netwatch.config import Settings
 from netwatch.db.models import Device, DeviceStatus
 from netwatch.db.session import session_scope
@@ -51,6 +52,7 @@ async def run_mqtt_bridge(settings: Settings) -> None:
                     retain=True,
                 ),
             ) as client:
+                health.ok("mqtt-bridge")
                 log.info("mqtt.connected", host=mqtt_cfg.host, port=mqtt_cfg.port)
 
                 # 1. Discovery payloads (retained so HA re-creates entities on
@@ -106,6 +108,7 @@ async def run_mqtt_bridge(settings: Settings) -> None:
                     _periodic_counts_loop(client, base),
                 )
         except aiomqtt.MqttError as exc:
+            health.failed("mqtt-bridge", health.describe(exc))
             log.warning("mqtt.disconnected", error=repr(exc), retry_in=5)
             await asyncio.sleep(5)
 

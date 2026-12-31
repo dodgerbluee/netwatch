@@ -7,6 +7,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        VERSION: ${VERSION:-dev}
     image: ghcr.io/dodgerbluee/netwatch:dev
     container_name: netwatch
     restart: unless-stopped
@@ -15,7 +17,8 @@ services:
     volumes:
       - ./data:/data
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       NETWATCH_DATA_DIR: /data
       NETWATCH_LOG_LEVEL: INFO

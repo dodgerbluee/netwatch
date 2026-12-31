@@ -123,7 +123,7 @@ def policy_implicitly_allows(policy: Policy | None, device: Device) -> bool:
 
     e.g., a personal device owned by an adult on the Trusted SSID — we
     don't really need to enumerate it in allowed_ssids when the SSID
-    policy already lists `kind=personal, owner in (greg, zac)`.
+    policy already lists `kind=personal, owner in (alex, riley)`.
     """
 
     if policy is None:

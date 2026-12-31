@@ -1,0 +1,16 @@
+{% extends "_auth.html" %}
+{% block title %}Join{% endblock %}
+{% block heading %}{{ "This invite does not work" if gone else "Join Netwatch" }}{% endblock %}
+{% block intro %}<p>{{ "It was used already, or it is more than 7 days old. Ask an administrator for a new one." if gone else "Choose how you will sign in." }}</p>{% endblock %}
+{% block form %}
+{% if gone %}<a class="button" href="/login">Sign in</a>{% else %}
+<form method="post">
+  <label>Username<input name="username" value="{{ username or '' }}" required minlength="2" maxlength="64" autocomplete="username" autocapitalize="none" autofocus></label>
+  <label>Name (optional)<input name="display_name" value="{{ display_name or '' }}" maxlength="128" autocomplete="name"></label>
+  <label>Password<input type="password" name="password" required minlength="{{ min_length }}" autocomplete="new-password" aria-describedby="password-hint"></label>
+  <small id="password-hint">At least {{ min_length }} characters.</small>
+  <label>Confirm password<input type="password" name="password_confirm" required minlength="{{ min_length }}" autocomplete="new-password"></label>
+  <button class="primary">Create account</button>
+</form>
+{% endif %}
+{% endblock %}

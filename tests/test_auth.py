@@ -7,7 +7,6 @@ import pytest
 from netwatch.auth.oidc.discovery import Discovery
 from netwatch.auth.passwords import hash_password, needs_rehash, verify_password
 
-
 # ---------------------------------------------------------------------------
 # Passwords
 # ---------------------------------------------------------------------------
@@ -39,13 +38,15 @@ def test_needs_rehash_handles_empty():
 
 
 def test_discovery_from_doc_happy():
-    d = Discovery.from_doc({
-        "issuer": "https://auth.example.com/application/o/netwatch/",
-        "authorization_endpoint": "https://auth.example.com/application/o/authorize/",
-        "token_endpoint": "https://auth.example.com/application/o/token/",
-        "userinfo_endpoint": "https://auth.example.com/application/o/userinfo/",
-        "jwks_uri": "https://auth.example.com/application/o/netwatch/jwks/",
-    })
+    d = Discovery.from_doc(
+        {
+            "issuer": "https://auth.example.com/application/o/netwatch/",
+            "authorization_endpoint": "https://auth.example.com/application/o/authorize/",
+            "token_endpoint": "https://auth.example.com/application/o/token/",
+            "userinfo_endpoint": "https://auth.example.com/application/o/userinfo/",
+            "jwks_uri": "https://auth.example.com/application/o/netwatch/jwks/",
+        }
+    )
     assert d.issuer == "https://auth.example.com/application/o/netwatch/"
     assert d.authorization_endpoint.endswith("/authorize/")
 
@@ -80,20 +81,20 @@ async def test_begin_authorization_produces_required_params(monkeypatch):
 
     prov = AuthentikProvider(_Row())
 
-    fake_disc = Discovery.from_doc({
-        "issuer": _Row.issuer_url,
-        "authorization_endpoint": "https://auth.example.com/o/authorize/",
-        "token_endpoint": "https://auth.example.com/o/token/",
-        "userinfo_endpoint": "https://auth.example.com/o/userinfo/",
-        "jwks_uri": "https://auth.example.com/o/jwks/",
-    })
+    fake_disc = Discovery.from_doc(
+        {
+            "issuer": _Row.issuer_url,
+            "authorization_endpoint": "https://auth.example.com/o/authorize/",
+            "token_endpoint": "https://auth.example.com/o/token/",
+            "userinfo_endpoint": "https://auth.example.com/o/userinfo/",
+            "jwks_uri": "https://auth.example.com/o/jwks/",
+        }
+    )
 
     async def fake_discovery(_: str):
         return fake_disc
 
-    monkeypatch.setattr(
-        "netwatch.auth.oidc.providers.fetch_discovery", fake_discovery
-    )
+    monkeypatch.setattr("netwatch.auth.oidc.providers.fetch_discovery", fake_discovery)
 
     start = await prov.begin_authorization(
         redirect_uri="https://netwatch.example.com/auth/oidc/callback"
@@ -126,17 +127,19 @@ def test_authentik_to_identity_extracts_groups():
         default_admin = False
 
     prov = AuthentikProvider(_Row())
-    ident = prov.to_identity({
-        "sub": "abc-123",
-        "preferred_username": "Greg",
-        "email": "greg@example.com",
-        "name": "Greg Foo",
-        "groups": ["admin", "users"],
-    })
+    ident = prov.to_identity(
+        {
+            "sub": "abc-123",
+            "preferred_username": "Alex",
+            "email": "alex@example.com",
+            "name": "Alex Foo",
+            "groups": ["admin", "users"],
+        }
+    )
     assert ident.subject == "abc-123"
-    assert ident.username == "greg"
-    assert ident.email == "greg@example.com"
-    assert ident.display_name == "Greg Foo"
+    assert ident.username == "alex"
+    assert ident.email == "alex@example.com"
+    assert ident.display_name == "Alex Foo"
     assert ident.groups == ["admin", "users"]
 
 
@@ -155,10 +158,12 @@ def test_generic_to_identity_no_groups():
         default_admin = False
 
     prov = GenericOIDCProvider(_Row())
-    ident = prov.to_identity({
-        "sub": "xyz",
-        "email": "a@b.com",
-    })
+    ident = prov.to_identity(
+        {
+            "sub": "xyz",
+            "email": "a@b.com",
+        }
+    )
     assert ident.subject == "xyz"
     assert ident.username == "a@b.com"
     assert ident.groups is None

@@ -7,13 +7,63 @@ event's mac/ssid in scope, every nested log automatically includes them").
 from __future__ import annotations
 
 import logging
+import re
 import sys
+from collections import deque
+from collections.abc import MutableMapping
+from datetime import UTC, datetime
 from typing import Any
 
 import structlog
 
 
 _configured = False
+
+# Newest messages for Admin -> Logs. A restart empties it.
+_buffer: deque[dict[str, str]] = deque(maxlen=1000)
+_SECRET = re.compile(r"password|secret|token|cookie|api_?key|authorization", re.I)
+_LEVELS = {"debug": 10, "info": 20, "warning": 30, "error": 40, "critical": 50}
+
+
+def _remember(_logger: Any, _method: str, event: MutableMapping[str, Any]) -> Any:
+    detail = "\n".join(
+        f"{key}: {'[hidden]' if _SECRET.search(key) else value}"
+        for key, value in event.items()
+        if key not in ("event", "level", "timestamp")
+    )
+    _buffer.append(
+        {
+            "time": str(event.get("timestamp", "")),
+            "level": str(event.get("level", "info")),
+            "message": str(event.get("event", "")),
+            "detail": detail,
+        }
+    )
+    return event
+
+
+class _BufferHandler(logging.Handler):
+    """Copies messages from uvicorn and other libraries into the buffer."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        detail = record.name
+        if record.exc_info:
+            detail += "\n" + logging.Formatter().formatException(record.exc_info)
+        _buffer.append(
+            {
+                "time": datetime.fromtimestamp(record.created, UTC).isoformat(),
+                "level": record.levelname.lower(),
+                "message": record.getMessage(),
+                "detail": detail,
+            }
+        )
+
+
+def recent_logs(level: str = "debug", limit: int = 500) -> list[dict[str, str]]:
+    """Messages at or above `level`, newest first."""
+    least = _LEVELS[level]
+    found = [entry for entry in reversed(_buffer) if _LEVELS.get(entry["level"], 20) >= least]
+    return found[:limit]
 
 
 def configure_logging(level: str = "INFO") -> None:
@@ -38,6 +88,8 @@ def configure_logging(level: str = "INFO") -> None:
         structlog.processors.format_exc_info,
     ]
 
+    shared_processors.append(_remember)
+
     if sys.stderr.isatty():
         renderer: Any = structlog.dev.ConsoleRenderer()
     else:
@@ -59,6 +111,7 @@ def configure_logging(level: str = "INFO") -> None:
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(logging.Formatter("%(message)s"))
     root.addHandler(handler)
+    root.addHandler(_BufferHandler())
     root.setLevel(getattr(logging, level.upper(), logging.INFO))
 
     # Quiet down chatty libs. These stay at WARNING even when netwatch itself

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from netwatch import __version__
+from netwatch.version import VERSION
 
 
 def device_block(base_url: str) -> dict[str, Any]:
@@ -28,7 +28,7 @@ def device_block(base_url: str) -> dict[str, Any]:
         "name": "Netwatch",
         "manufacturer": "dodgerbluee",
         "model": "netwatch",
-        "sw_version": __version__,
+        "sw_version": VERSION,
         "configuration_url": base_url,
     }
 

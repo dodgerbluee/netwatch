@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>{% block title %}{% endblock %} · Netwatch</title>
+  <script src="/static/appearance.js"></script>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/netwatch-180.png">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <meta name="apple-mobile-web-app-title" content="Netwatch">
+  <link rel="stylesheet" href="/static/tokens.css">
+  <link rel="stylesheet" href="/static/auth.css">
+</head>
+<body>
+  <main>
+    <header>
+      <span class="brand"><img src="/static/favicon.svg" width="36" height="36" alt="">Netwatch</span>
+      <label>Appearance
+        <select data-theme-picker>
+          <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+        </select>
+      </label>
+    </header>
+    <h1>{% block heading %}{% endblock %}</h1>
+    {% block intro %}{% endblock %}
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    {% block form %}{% endblock %}
+  </main>
+  <footer>Version {{ version }}</footer>
+</body>
+</html>
