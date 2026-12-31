@@ -91,7 +91,7 @@ export const modalIsOpen = () => openModals.length > 0;
       </form>
     </dialog>
     <dialog #discard class="modal compact" aria-label="Discard changes?" (cancel)="$event.preventDefault(); reply(false)"
-      (close)="reply(false)" (keydown.escape)="$event.preventDefault(); reply(false)">
+      (close)="questionClosed()" (keydown.escape)="$event.preventDefault(); reply(false)">
       <header class="modal-heading"><div><h2>Discard changes?</h2><p>What you entered has not been saved.</p></div></header>
       <footer class="modal-actions">
         <button type="button" (click)="reply(false)">Keep editing</button>
@@ -194,6 +194,11 @@ export class Modal implements AfterViewInit, OnDestroy {
     this.answer = undefined;
     if (this.discard().nativeElement.open) this.discard().nativeElement.close();
     answer?.(discard);
+  }
+
+  // This event arrives late, so the question may already be open again for a new attempt.
+  questionClosed(): void {
+    if (!this.discard().nativeElement.open) this.reply(false);
   }
 
   cancelled(event: Event): void {
