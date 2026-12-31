@@ -8,8 +8,8 @@ This directory contains the manifest + glue that wraps the upstream
 1. In Home Assistant: **Settings → Add-ons → Add-on Store → ⋮ → Repositories**.
 2. Add: `https://github.com/dodgerbluee/netwatch`
 3. Install **Netwatch** from the new repository entry.
-4. Fill in the UniFi credentials in the add-on configuration tab.
-5. **Start** the add-on. The web UI is available under "Open Web UI".
+4. **Start** the add-on and open `http://<your Home Assistant address>:8099`.
+5. Create the first administrator, then set up UniFi under **Settings → Integrations**.
 
 The add-on stores its SQLite DB in `/share/netwatch/netwatch.db` so it
 survives add-on updates.

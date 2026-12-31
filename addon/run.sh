@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Translate HA add-on options.json into NETWATCH_* env vars, then exec the
-# main service. Runs as the unprivileged `netwatch` user (the base image
-# already created it with UID/GID 10001).
+# main service. The image's entrypoint takes over the data folder and then runs
+# as the unprivileged `netwatch` user (UID/GID 10001).
 
 set -eu
 
@@ -12,7 +12,8 @@ fi
 
 j() { jq -r "$1 // empty" "$OPTIONS" 2>/dev/null || true; }
 
-export NETWATCH_LOG_LEVEL="$(j '.log_level')"
+level="$(j '.log_level')"
+export NETWATCH_LOG_LEVEL="${level:-INFO}"
 export NETWATCH_ENFORCEMENT_ENABLED="$(j '.enforcement_enabled')"
 
 export NETWATCH_UNIFI_HOST="$(j '.unifi.host')"
@@ -37,4 +38,4 @@ export NETWATCH_OPNSENSE_API_SECRET="$(j '.opnsense.api_secret')"
 export NETWATCH_DATA_DIR="/share/netwatch"
 mkdir -p "$NETWATCH_DATA_DIR"
 
-exec netwatch
+exec docker-entrypoint.sh

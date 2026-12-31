@@ -21,7 +21,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE NOTICE ./
 COPY src ./src
 COPY --from=frontend /build/src/netwatch/web/static/frontend ./src/netwatch/web/static/frontend
 
@@ -39,7 +39,10 @@ ENV PYTHONUNBUFFERED=1 \
 RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /data /app
+    && groupadd --gid 10001 netwatch \
+    && useradd --uid 10001 --gid netwatch --no-create-home --home-dir /data --shell /usr/sbin/nologin netwatch \
+    && mkdir -p /data /app \
+    && chown netwatch:netwatch /data
 
 WORKDIR /app
 
@@ -47,17 +50,25 @@ COPY --from=builder /wheels /wheels
 RUN pip install --no-index --find-links=/wheels netwatch \
     && rm -rf /wheels
 
+COPY LICENSE NOTICE /usr/share/doc/netwatch/
+COPY docker-entrypoint.sh /usr/local/bin/
+
 EXPOSE 8099
 
 # Healthcheck hits the readiness endpoint that doesn't require UniFi/MQTT
 # to be reachable, so the container is "healthy" once the HTTP server is up.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD python -c "import urllib.request, sys; \
-        sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8099/healthz', timeout=3).status == 200 else 1)"
+    CMD python -c "import os, urllib.request; \
+        urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('NETWATCH_HTTP_PORT', '8099') + '/healthz', timeout=3)"
 
-ENTRYPOINT ["netwatch"]
+# Starts as root only to take over data from earlier versions, then runs as netwatch.
+ENTRYPOINT ["docker-entrypoint.sh"]
 
-# OCI labels (filled in by CI via --label or via .github/workflows/release.yaml)
+# The released number, passed by the build. It is shown in the account menu.
+ARG VERSION=dev
+ENV NETWATCH_VERSION=$VERSION
 LABEL org.opencontainers.image.title="netwatch" \
       org.opencontainers.image.description="WiFi device watcher for UniFi + Home Assistant" \
-      org.opencontainers.image.source="https://github.com/dodgerbluee/netwatch"
+      org.opencontainers.image.source="https://github.com/dodgerbluee/netwatch" \
+      org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0" \
+      org.opencontainers.image.version="$VERSION"

@@ -15,5 +15,5 @@ RUN apt-get update \
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
 
-USER netwatch
+# run.sh ends in the image's own entrypoint, which drops root.
 ENTRYPOINT ["/run.sh"]
