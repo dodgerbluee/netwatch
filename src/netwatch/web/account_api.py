@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from netwatch.auth.access import keep_an_admin
 from netwatch.auth.guard import confirm_password, csrf_token, current_user, remember_device
+from netwatch.auth.names import clean_username
 from netwatch.auth.oidc import registry as oidc_registry
 from netwatch.auth.oidc_routes import begin, require_provider, set_state_cookie
 from netwatch.auth.passwords import hash_password, in_turn
@@ -46,12 +47,14 @@ class Confirmation(BaseModel):
     current_password: str = ""
 
 
-def clean_username(value: str) -> str:
-    # Login lowercases what is typed, so stored names must be lowercase too.
-    name = value.strip().lower()
-    if not 2 <= len(name) <= 64:
-        raise HTTPException(400, "Use a username of 2 to 64 characters.")
-    return name
+def new_username(value: str, current: str = "") -> str:
+    """An older name that would be refused today can stay, so its account stays editable."""
+    if current and value.strip().lower() == current:
+        return current
+    try:
+        return clean_username(value)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 def clean_email(value: str) -> str:
@@ -95,7 +98,7 @@ def build_router(settings: Settings) -> APIRouter:
         response.headers["Cache-Control"] = "no-store"
         user = current_user(request)
         if user.password_hash:
-            remember_device(request, response, settings, user.username)
+            remember_device(request, response, settings, user)
         expires = request.state.session.expires_at
         async with session_scope() as session:
             avatars = await avatar_urls(session)
@@ -124,7 +127,7 @@ def build_router(settings: Settings) -> APIRouter:
     @router.put("/account/profile")
     async def save_profile(body: Profile, request: Request) -> dict[str, bool]:
         user = current_user(request)
-        username, email = clean_username(body.username), clean_email(body.email)
+        username, email = new_username(body.username, user.username), clean_email(body.email)
         if (username, email) != (user.username, user.email):
             await confirm_password(user, body.current_password)
         async with session_scope() as session:
@@ -225,6 +228,7 @@ def build_router(settings: Settings) -> APIRouter:
         async with session_scope() as session:
             row = await load_user(session, user.id)
             await keep_an_admin(session, leaving=row)
+            await revoke_all_for_user(session, row.id)
             await session.delete(row)
         log.info("auth.account.deleted", username=user.username)
         return {"ok": True}

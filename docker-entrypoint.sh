@@ -3,12 +3,17 @@
 set -e
 data="${NETWATCH_DATA_DIR:-/data}"
 
-# Whether a command prefix can create files in the folder and write the ones that matter.
-can_write() {
-  # shellcheck disable=SC2016
-  "$@" sh -c 'cd "$1" && [ -w . ] && for file in netwatch.db* .cookie_secret; do
-      [ ! -e "$file" ] || [ -w "$file" ] || exit 1; done' sh "$data" 2>/dev/null
-}
+# Looks at the folder and the files Netwatch writes. Anything else in there does not matter.
+# Repairs the mode of what this user owns. Fails when one is neither writable nor owned.
+# shellcheck disable=SC2016
+ready='cd "$1" || exit 1
+  [ ! -O backups ] || [ -w backups ] || chmod u+rwx backups
+  for file in . netwatch.db netwatch.db-wal netwatch.db-shm .cookie_secret; do
+    [ -e "$file" ] || continue
+    if [ -O "$file" ]; then
+      [ -r "$file" ] && [ -w "$file" ] || chmod u+rwX "$file" || true
+    elif [ ! -w "$file" ]; then exit 1; fi
+  done'
 
 if [ "$(id -u)" = 0 ]; then
   mkdir -p "$data"
@@ -19,13 +24,15 @@ if [ "$(id -u)" = 0 ]; then
     find "$data/." ! -user netwatch -exec chown -h netwatch:netwatch {} + 2>/dev/null || true
     # Some network shares refuse a change of owner. Those installs worked as root, so they still do.
     # shellcheck disable=SC2086
-    if can_write $as_netwatch; then
+    if $as_netwatch sh -c "$ready" sh "$data" 2>/dev/null; then
       export HOME="$data"
       exec $as_netwatch netwatch "$@"
     fi
   fi
   echo "Netwatch cannot run as the netwatch user with $data, so it keeps running as root." >&2
 fi
-can_write env || echo "Netwatch cannot write to $data. If the container drops all capabilities," \
-  "set user: \"10001:10001\" and give that folder to 10001." >&2
+if ! sh -c "$ready"' && [ -w . ]' sh "$data" 2>/dev/null; then
+  echo "Netwatch cannot write to $data. If the container drops all capabilities," \
+    "set user: \"10001:10001\" and give that folder to 10001." >&2
+fi
 exec netwatch "$@"

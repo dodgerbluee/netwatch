@@ -31,7 +31,7 @@ interface Provider {
   needs_secret: boolean;
 }
 
-interface Invite { id: number; note: string; is_admin: boolean; expires_at: string }
+interface Invite { id: number; note: string; is_admin: boolean; expires_at: string; created_by: string }
 
 interface Copy { name: string; size: number; created_at: string }
 
@@ -90,7 +90,7 @@ class Loader<T> {
     @if (invites.value()?.length) {
       <section class="panel section" aria-labelledby="invites"><h2 id="invites">Open invites</h2>
         @for (invite of invites.value(); track invite.id) {
-          <nw-row [heading]="invite.note || 'Invite'" [badge]="invite.is_admin ? 'Admin' : ''" [detail]="'Works once, until ' + (invite.expires_at | date:'medium')">
+          <nw-row [heading]="invite.note || 'Invite'" [badge]="invite.is_admin ? 'Admin' : ''" [detail]="'Made by ' + invite.created_by + '. Works once, until ' + (invite.expires_at | date:'medium')">
             <button type="button" class="quiet destructive" [attr.aria-label]="'Cancel invite ' + invite.note" (click)="cancelling.set(invite)">Cancel invite</button></nw-row>
         }
       </section>
@@ -136,7 +136,7 @@ class Loader<T> {
       </nw-modal>
     }
     @if (deleting(); as person) {
-      <nw-confirm [heading]="'Delete ' + nameOf(person) + '?'" description="This cannot be undone. To keep the account but stop them signing in, disable it instead."
+      <nw-confirm [heading]="'Delete ' + nameOf(person) + '?'" [description]="'This cannot be undone. To keep the account but stop them signing in, disable it instead.' + (person.is_admin ? ' Their unused invites stop working. If they know the debug key, replace it in Settings.' : '')"
         action="Delete user" [run]="remove" (done)="saved('User deleted.')" (dismiss)="deleting.set(null)" />
     }`,
 })

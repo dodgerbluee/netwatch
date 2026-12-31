@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from netwatch.db.models import Session, User
+from netwatch.db.models import Invite, OAuthState, Session, User
 from netwatch.logging import get_logger
 
 log = get_logger(__name__)
@@ -111,7 +111,13 @@ async def revoke_session(session: AsyncSession, token: str) -> None:
 async def revoke_all_for_user(
     session: AsyncSession, user_id: int, *, except_token: str | None = None
 ) -> int:
-    """Useful for 'log out everywhere'. Returns count removed."""
+    """End everything someone started: sessions, unused invites and half-finished
+    single sign-on connections, which could otherwise let them back in. Returns the
+    number of sessions removed.
+    """
+
+    await session.execute(delete(Invite).where(Invite.created_by == user_id))
+    await session.execute(delete(OAuthState).where(OAuthState.link_user_id == user_id))
 
     stmt = delete(Session).where(Session.user_id == user_id)
     if except_token:

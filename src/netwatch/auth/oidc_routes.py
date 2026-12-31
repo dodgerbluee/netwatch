@@ -19,6 +19,7 @@ from sqlalchemy import delete, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from netwatch.auth.deps import safe_next
+from netwatch.auth.names import clean_username
 from netwatch.auth.oidc import registry as oidc_registry
 from netwatch.auth.oidc.providers import BaseOIDCProvider, OIDCIdentity
 from netwatch.auth.routes import set_session_cookie, start_session
@@ -145,6 +146,7 @@ def build_router(*, settings: Settings) -> APIRouter:
             log.warning("oidc.callback.failed", provider=provider.name, error=repr(exc))
             return fail("sso_failed")
 
+        await oidc_registry.learn_issuer(provider.name, identity.issuer)
         async with session_scope() as session:
             user = await _find(session, provider, identity)
             if link_user_id is not None:
@@ -237,8 +239,13 @@ async def _join(
         return None, "sso_not_connected"
     if not provider.auto_register:
         return None, "sso_no_account"
+    try:
+        username = clean_username(identity.username)
+    except ValueError as exc:
+        log.warning("oidc.join.bad_name", provider=provider.name, error=str(exc))
+        return None, "sso_bad_name"
     user = User(
-        username=identity.username,
+        username=username,
         display_name=identity.display_name,
         email=identity.email,
         source=UserSource.OIDC,
