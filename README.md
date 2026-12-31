@@ -110,6 +110,9 @@ The container starts as root only to take over `/data` from earlier versions, th
 Because it no longer runs as root, a `NETWATCH_HTTP_PORT` below 1024 may be refused on some hosts.
 Keep 8099 inside the container and map the port you want, for example `"80:8099"`.
 
+With `cap_drop: ALL` a new install works as it is, and Netwatch keeps running as root without any
+privileges. Once the data belongs to 10001, also set `user: "10001:10001"`.
+
 ## First run
 
 1. Open `http://localhost:8099` and create the first administrator.

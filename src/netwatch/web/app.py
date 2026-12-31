@@ -78,6 +78,7 @@ def create_app(*, settings: Settings, lifespan: Lifespan | None = None) -> FastA
     app.mount("/static", StaticAssets(directory=str(STATIC_DIR)), name="static")
 
     guard.install(app, settings)
+    app.add_middleware(guard.SmallPublicBodies)
     templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
     app.include_router(build_auth_router(settings=settings, templates=templates))
     app.include_router(build_oidc_router(settings=settings))

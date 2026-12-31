@@ -14,6 +14,7 @@ from urllib.parse import quote, urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy import select
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from netwatch.auth.passwords import BusyError, in_turn, verify_password, waste_time
 from netwatch.auth.sessions import get_active_session
@@ -41,6 +42,10 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 ATTEMPTS_PER_ADDRESS = 12
 ATTEMPTS_PER_ACCOUNT = 30
+MAX_USERNAME = 64
+# Sign-in forms are small. Anyone can send them, so nothing larger is read.
+MAX_PUBLIC_BODY = 16 * 1024
+DEVICE_COOKIE = "netwatch_device"
 
 
 def idle_limit(auth: AuthConfig) -> timedelta | None:
@@ -87,7 +92,7 @@ def install(app: FastAPI, settings: Settings) -> None:
     ) -> Response:
         path = request.url.path
         unsafe = request.method not in SAFE_METHODS
-        public = path in PUBLIC_PATHS or path.startswith(("/static/", "/join/"))
+        public = _is_public(path)
 
         if unsafe and _cross_site(request, settings):
             if request.headers.get("sec-fetch-site"):
@@ -194,20 +199,70 @@ class Limiter:
         self._slots.clear()
 
 
-by_address, by_account = Limiter(), Limiter()
+by_address, by_account, by_device = Limiter(), Limiter(), Limiter()
 
 
-def allow_attempt(request: Request, username: str) -> bool:
-    """Limit guesses from one address, and guesses at one account from many."""
-    return by_address.allow(client_address(request), ATTEMPTS_PER_ADDRESS) and by_account.allow(
-        username, ATTEMPTS_PER_ACCOUNT
-    )
+Counted = list[tuple[Limiter, str, int]]
 
 
-def forget_attempt(request: Request, username: str) -> None:
+def what_counts(request: Request, settings: Settings, username: str) -> Counted:
+    """What a guess counts against.
+
+    A browser that signed in to this account before has its own count, so a stranger who
+    keeps guessing cannot lock its owner out. For the same reason, guesses from the
+    internet and from the home network are counted apart.
+    """
+    if device := known_device(request, settings, username):
+        return [(by_device, device, ATTEMPTS_PER_ADDRESS)]
+    address = client_address(request)
+    try:
+        near = "home" if ipaddress.ip_network(address).is_private else "internet"
+    except ValueError:
+        near = "internet"
+    return [
+        (by_address, address, ATTEMPTS_PER_ADDRESS),
+        (by_account, f"{near} {username}", ATTEMPTS_PER_ACCOUNT),
+    ]
+
+
+def allow_attempt(counted: Counted) -> bool:
+    """Counts the guess before it is checked, so sending many at once does not help."""
+    return all(limiter.allow(key, limit) for limiter, key, limit in counted)
+
+
+def forget_attempt(counted: Counted) -> None:
     """Only wrong passwords use up attempts, so a busy household is not slowed down."""
-    by_address.give_back(client_address(request))
-    by_account.give_back(username)
+    for limiter, key, _ in counted:
+        limiter.give_back(key)
+
+
+def _device_mark(settings: Settings, device: str, username: str) -> str:
+    key = settings.auth.cookie_secret.encode()
+    return hmac.new(key, f"device\0{device}\0{username}".encode(), hashlib.sha256).hexdigest()
+
+
+def known_device(request: Request, settings: Settings, username: str) -> str:
+    """The id of a browser that has signed in to this account, or an empty string."""
+    device, _, mark = request.cookies.get(DEVICE_COOKIE, "").partition(".")
+    ours = _device_mark(settings, device, username)
+    return device if hmac.compare_digest(mark.encode(), ours.encode()) else ""
+
+
+def remember_device(
+    request: Request, response: Response, settings: Settings, username: str
+) -> None:
+    """Grants nothing by itself: the password is still needed."""
+    device = known_device(request, settings, username) or secrets.token_urlsafe(16)
+    https = "https" in (request.url.scheme, request.headers.get("x-forwarded-proto", ""))
+    response.set_cookie(
+        DEVICE_COOKIE,
+        f"{device}.{_device_mark(settings, device, username)}",
+        max_age=400 * 86400,
+        httponly=True,
+        secure=settings.auth.cookie_secure or https,
+        samesite="lax",
+        path="/",
+    )
 
 
 def client_address(request: Request) -> str:
@@ -233,22 +288,56 @@ def client_address(request: Request) -> str:
     return str(address)
 
 
-async def confirm_password(request: Request, user: User, password: str) -> None:
+async def confirm_password(user: User, password: str) -> None:
     """Ask again before changing how someone signs in. SSO-only accounts have none to give."""
     if not user.password_hash:
         return
-    if not allow_attempt(request, user.username):
+    # Only someone signed in to this account gets here, so strangers cannot use these up.
+    counted: Counted = [(by_device, f"signed in {user.id}", ATTEMPTS_PER_ADDRESS)]
+    if not allow_attempt(counted):
         raise HTTPException(429, "Too many attempts. Wait a minute and try again.")
-    if not await check_password(request, user.username, password, user.password_hash):
+    if not await check_password(counted, password, user.password_hash):
         raise HTTPException(400, "Your current password is not right.")
-    forget_attempt(request, user.username)
+    forget_attempt(counted)
 
 
-async def check_password(request: Request, username: str, password: str, stored: str) -> bool:
+async def check_password(counted: Counted, password: str, stored: str) -> bool:
     try:
+        # Without a stored password, take as long as a real check would.
         if not stored:
             return await in_turn(waste_time, password)
         return await in_turn(verify_password, password, stored)
     except BusyError:
-        forget_attempt(request, username)  # Nothing was checked, so it was not a guess.
+        forget_attempt(counted)  # Nothing was checked, so it was not a guess.
         raise
+
+
+class SmallPublicBodies:
+    """Refuses a large body on the pages that need no sign-in, before it is held in memory."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not _is_public(scope["path"]):
+            await self.app(scope, receive, send)
+            return
+        length = dict(scope["headers"]).get(b"content-length", b"0")
+        if not length.isdigit() or int(length) > MAX_PUBLIC_BODY:
+            await JSONResponse({"detail": "That is too large."}, 413)(scope, receive, send)
+            return
+        seen = 0
+
+        async def counted() -> Message:
+            nonlocal seen
+            message = await receive()
+            seen += len(message.get("body", b""))
+            if seen > MAX_PUBLIC_BODY:
+                raise HTTPException(413, "That is too large.")
+            return message
+
+        await self.app(scope, counted, send)
+
+
+def _is_public(path: str) -> bool:
+    return path in PUBLIC_PATHS or path.startswith(("/static/", "/join/"))

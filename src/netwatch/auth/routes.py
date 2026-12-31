@@ -229,7 +229,11 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
                 providers=oidc_registry.list_public(),
             )
 
-        if not guard.allow_attempt(request, name):
+        if len(name) > guard.MAX_USERNAME:  # No account has one, so do not count or log it.
+            username = ""
+            return again("That username or password is not right.", 401)
+        counted = guard.what_counts(request, settings, name)
+        if not guard.allow_attempt(counted):
             log.warning("auth.login.limited", username=name, address=guard.client_address(request))
             return again("Too many attempts. Wait a minute and try again.", 429)
         # Do not hold a database connection while waiting for a turn to check the password.
@@ -238,7 +242,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             user = await session.scalar(who)
         stored = user.password_hash if user else ""
         try:
-            right = await guard.check_password(request, name, password, stored)
+            right = await guard.check_password(counted, password, stored)
             stronger = await in_turn(rehash, password) if right and needs_rehash(stored) else ""
         except BusyError as exc:
             return again(exc.detail, exc.status_code)
@@ -248,7 +252,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
             if user is None or not right or user.is_disabled or user.password_hash != stored:
                 log.warning("auth.login.failed", username=name)
                 return again("That username or password is not right.", 401)
-            guard.forget_attempt(request, name)
+            guard.forget_attempt(counted)
             if stronger:
                 user.password_hash = stronger
             token = await start_session(session, request, user, settings, remember=remember)
