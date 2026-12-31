@@ -28,7 +28,7 @@ dependencies = [
     "websockets >=17.4,<18",
 
     # mqtt
-    "aiomqtt >=2.3,<3",
+    "aiomqtt >=2.5.1,<3",
 
     # auth
     "argon2-cffi >=23.1,<26",
