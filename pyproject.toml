@@ -10,7 +10,7 @@ readme = "README.md"
 
 dependencies = [
     # web + templating
-    "fastapi >=0.115,<0.120",
+    "fastapi >=0.170,<1",
     "uvicorn[standard] >=0.30,<0.40",
     "jinja2 >=3.1,<4",
     "python-multipart >=0.0.9,<1",
