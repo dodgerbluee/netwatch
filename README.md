@@ -1,21 +1,44 @@
 # netwatch
 
-WiFi device watcher for UniFi networks. Subscribes to UniFi OS events in
-real time, persists every device sighting to SQLite, applies a per-SSID
-policy engine to decide whether to block and notify, and publishes
-everything to Home Assistant via MQTT auto-discovery.
+Netwatch watches the devices on your UniFi Wi-Fi, tells you about new ones, and can block the ones that do not belong.
 
-Built to answer two questions:
+![The device list with four devices and their access status](docs/screenshot.png)
+
+## What it does
+
+It answers two questions:
 
 1. **Has anyone connected a device I haven't seen before?**
-2. **Is any known device on a WiFi network it shouldn't be on?**
+2. **Is any known device on a Wi-Fi network it shouldn't be on?**
 
-Designed for households with multiple SSIDs (adults / kids / IoT / cameras /
-guest). Strict SSIDs like a kids network only allow pre-approved devices —
-everything else is auto-blocked until explicitly approved from a phone
-notification or the web UI.
+It suits homes with several networks (adults, kids, IoT, cameras, guests). A strict network
+only allows devices you approved. With enforcement on, everything else is blocked until you
+approve it from the web UI or a phone notification.
 
-## How it works
+### Features
+
+- **Real-time monitoring** — WebSocket connection to UniFi OS for instant
+  connect/disconnect/roam events
+- **Per-SSID policy engine** — define which device kinds and owners are
+  allowed on each SSID, with optional auto-block for unknown devices
+- **Automatic enforcement** — block unauthorized devices at the UniFi
+  controller and restrict approved devices to their allowed SSIDs
+- **Home Assistant integration** — MQTT auto-discovery publishes sensors,
+  alerts, and per-device unblock buttons with no YAML required on the HA side
+- **Web UI** — Angular device inventory, networks, policies, and activity,
+  with responsive layouts and system, light, and dark appearances
+- **Remembered devices** — mark the devices you recognize, then hide them (or
+  show only them) on the Devices and Networks pages. This never affects policy.
+- **Accounts** — username and password, with optional single sign-on through any
+  OpenID Connect provider. Administrators manage people, sign-in, logs, and backups
+- **Backups** — export a consistent SQLite snapshot, or import one to move to
+  another machine
+- **Supervised tasks** — background tasks (UniFi listener, MQTT bridge,
+  OPNsense poller) restart with exponential backoff; the web UI stays up
+  even if the UniFi controller is unreachable
+- **HA add-on** — installable as a Home Assistant add-on
+
+### How it works
 
 ```
                     UniFi WebSocket   (real-time events)
@@ -51,51 +74,56 @@ A periodic reconciler polls UniFi every 60 seconds. It picks up devices whose
 connect events were missed (and applies policy to them), marks missing Wi-Fi
 clients offline, and refreshes which devices UniFi reports as blocked.
 
-## Features
+## Install
 
-- **Real-time monitoring** — WebSocket connection to UniFi OS for instant
-  connect/disconnect/roam events
-- **Per-SSID policy engine** — define which device kinds and owners are
-  allowed on each SSID, with optional auto-block for unknown devices
-- **Automatic enforcement** — block unauthorized devices at the UniFi
-  controller and restrict approved devices to their allowed SSIDs
-- **Home Assistant integration** — MQTT auto-discovery publishes sensors,
-  alerts, and per-device unblock buttons with no YAML required on the HA side
-- **Web UI** — Angular device inventory, networks, policies, and activity,
-  with responsive layouts and system, light, and dark appearances. Settings,
-  sign-in, and first-run setup use the same appearance preference.
-- **Remembered devices** — mark the devices you recognize, then hide them (or
-  show only them) on the Devices and Networks pages. This never affects policy.
-- **Authentication** — local username/password or SSO via OIDC (Authentik,
-  generic OIDC providers) with PKCE
-- **DB backup/restore** — export a consistent SQLite snapshot or import one
-  to migrate between instances
-- **Supervised tasks** — background tasks (UniFi listener, MQTT bridge,
-  OPNsense poller) restart with exponential backoff; the web UI stays up
-  even if the UniFi controller is unreachable
-- **HA add-on** — installable as a Home Assistant add-on with ingress support
+```yaml
+services:
+  netwatch:
+    image: ghcr.io/dodgerbluee/netwatch:latest
+    container_name: netwatch
+    restart: unless-stopped
+    ports:
+      - "8099:8099"
+    volumes:
+      - netwatch-data:/data
 
-## Quickstart (Docker)
-
-```bash
-docker compose up --build
+volumes:
+  netwatch-data:
 ```
 
-The web UI is at `http://localhost:8099`. On first launch you'll create an
-admin account, then configure UniFi and MQTT credentials through the
-Settings page.
+```bash
+docker compose up -d
+```
 
-The service waits 120 seconds after startup before alerting, so the initial
-UniFi device snapshot doesn't generate a flood of notifications. During
-that grace period, open the UI and approve the devices you recognize.
+For Home Assistant, see [`addon/README.md`](addon/README.md).
 
-Once the device list looks right, enable enforcement in Settings. Now any
-new MAC connecting to a strict SSID will be blocked at UniFi until you
-approve it.
+The container starts as root only to take over `/data` from earlier versions, then runs as the
+`netwatch` user (10001). These optional environment variables apply at start:
 
-## Quickstart (Home Assistant add-on)
+| Variable | Default | Purpose |
+|---|---|---|
+| `NETWATCH_LOG_LEVEL` | `INFO` | Log verbosity |
+| `NETWATCH_HTTP_HOST` | `0.0.0.0` | Bind address |
+| `NETWATCH_HTTP_PORT` | `8099` | Web UI port |
+| `NETWATCH_DATA_DIR` | `/data` | SQLite database location |
 
-See [`addon/README.md`](addon/README.md).
+## First run
+
+1. Open `http://localhost:8099` and create the first administrator.
+2. In **Settings → Integrations**, set up UniFi, and MQTT if you use Home Assistant.
+3. In **Policies**, add a policy for each network you want to check.
+4. In **Devices**, approve the devices you recognize. Netwatch only observes for its first 120 seconds.
+5. When the list looks right, turn on **Settings → Protection → Enforcement**.
+
+Behind an HTTPS proxy, set the address people use in **Admin → Sign-in → Sessions**, and turn on
+the HTTPS option there. Single sign-on providers are on the same page. People connect their own
+account in **Settings → Account**; a matching name or email never connects one by itself.
+
+If no administrator can sign in, set a new password from the server:
+
+```bash
+docker exec -it netwatch netwatch reset-password NAME
+```
 
 ## Policy engine
 
@@ -104,7 +132,7 @@ Each SSID has a policy row defining:
 | Field | Purpose |
 |---|---|
 | `allow_kinds` | Device kinds permitted (e.g. `iot`, `camera`, `personal`) |
-| `allow_owners` | Device owners permitted (e.g. `greg`, `natalie`) |
+| `allow_owners` | Device owners permitted (e.g. `alex`, `sam`) |
 | `auto_block_unknown` | Whether unknown devices get blocked or just flagged |
 
 When a device connects, the engine walks this decision tree:
@@ -171,42 +199,26 @@ Notifications can include actionable buttons that publish MQTT commands:
 
 ```
 netwatch/cmd/unblock    {"mac": "aa:bb:cc:11:22:33"}
-netwatch/cmd/approve    {"mac": "...", "owner": "noah", "kind": "personal", "allowed_ssids": ["kidnapped bandwidth"]}
+netwatch/cmd/approve    {"mac": "...", "owner": "jo", "kind": "personal", "allowed_ssids": ["Playroom"]}
 netwatch/cmd/flag       {"mac": "..."}
 ```
 
-## Configuration
+## Backup and upgrade
 
-Boot-time settings load from environment variables (all optional, sane defaults):
+**Admin → Backups** exports the whole database and imports it again. An export contains the
+passwords for UniFi, MQTT, and other services in readable form, so that it works on another
+machine. Keep it private.
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `NETWATCH_LOG_LEVEL` | `INFO` | Log verbosity |
-| `NETWATCH_HTTP_HOST` | `0.0.0.0` | Bind address |
-| `NETWATCH_HTTP_PORT` | `8099` | Web UI port |
-| `NETWATCH_DATA_DIR` | `/data` | SQLite database location |
+To upgrade, pull the new image and start it again:
 
-Everything else — UniFi credentials, MQTT broker, OPNsense, enforcement
-toggle, auth settings, OIDC providers — is configured through the web UI
-under Settings and stored in the database.
+```bash
+docker compose pull && docker compose up -d
+```
 
-## Project layout
-
-| Path | What |
-|---|---|
-| `src/netwatch/` | Python service (FastAPI + async tasks) |
-| `src/netwatch/policy/` | Decision logic (`rules.py`) and side-effect orchestration (`engine.py`) |
-| `src/netwatch/unifi/` | UniFi WebSocket listener, REST client, alias sync |
-| `src/netwatch/mqtt/` | MQTT publisher, HA auto-discovery payloads, command bus |
-| `src/netwatch/web/` | FastAPI routes, authentication and settings templates, static assets |
-| `frontend/` | Angular application and browser verification |
-| `src/netwatch/auth/` | Local auth, OIDC/SSO, session management |
-| `src/netwatch/db/` | SQLAlchemy models, repository, config store, backup |
-| `Dockerfile` | Multi-stage build (~150 MB image) |
-| `compose.yaml` | Local-dev compose with optional Mosquitto sidecar |
-| `addon/` | Home Assistant add-on wrapper |
-| `.github/workflows/` | CI, dev pre-releases, and promotion to production |
-| `tests/` | Policy engine, event normalizer, MQTT discovery, and auth tests |
+When an upgrade changes the database, Netwatch first saves a copy in `/data/backups` and keeps
+the last three. To go back to an older version, stop Netwatch, replace `/data/netwatch.db` with
+that copy, delete `netwatch.db-wal` and `netwatch.db-shm`, and start the older image. `/data`
+also holds `.cookie_secret`, which decrypts the saved passwords. Keep it with the database.
 
 ## Development
 
@@ -217,24 +229,44 @@ pytest
 ruff check . && ruff format --check . && mypy src
 ```
 
-Build the frontend with Node.js 24. FastAPI serves the generated assets on
-its normal routes after the build. Docker builds the assets automatically.
+Build the frontend with Node.js 24. Docker builds it automatically.
 
 ```bash
 npm ci --prefix frontend
 npm run build --prefix frontend
+netwatch
 ```
 
-For browser verification, run these commands from the repository root with
-the Python environment activated. The suite starts an isolated FastAPI server
-on port 18099 and uses a temporary database containing synthetic devices.
+The browser tests start their own server on port 18099 with a made-up UniFi controller and
+invented devices. Set `NETWATCH_UI_PORT` to use another port.
 
 ```bash
 (cd frontend && npx playwright install chromium)
 npm run test:e2e --prefix frontend
 ```
 
-## Releases
+To build an image that shows a version number, pass `--build-arg VERSION=1.2.3`. Without it the
+account menu shows `dev`.
+
+### Project layout
+
+| Path | What |
+|---|---|
+| `src/netwatch/` | Python service (FastAPI + async tasks) |
+| `src/netwatch/policy/` | Decision logic (`rules.py`) and side-effect orchestration (`engine.py`) |
+| `src/netwatch/unifi/` | UniFi WebSocket listener, REST client, alias sync |
+| `src/netwatch/mqtt/` | MQTT publisher, HA auto-discovery payloads, command bus |
+| `src/netwatch/web/` | FastAPI routes, JSON endpoints, sign-in pages, static assets |
+| `frontend/` | Angular application and browser verification |
+| `src/netwatch/auth/` | Local auth, OIDC/SSO, sessions, request checks |
+| `src/netwatch/db/` | SQLAlchemy models, migrations, config store, backup |
+| `Dockerfile` | Multi-stage build (~150 MB image) |
+| `compose.yaml` | Local-dev compose with optional Mosquitto sidecar |
+| `addon/` | Home Assistant add-on wrapper |
+| `.github/workflows/` | CI, dev pre-releases, and promotion to production |
+| `tests/` | Policy engine, event normalizer, MQTT discovery, and auth tests |
+
+### Releases
 
 | Step | Result |
 |---|---|
@@ -246,15 +278,7 @@ npm run test:e2e --prefix frontend
 version to `main`, so pull before your next push. `/healthz` reports the version
 that is running.
 
-## Status
+## Licence
 
-`v0.1` — feature-complete for single-controller homes. OPNsense sync is
-stubbed for a future phase.
-
-## Roadmap
-
-- [ ] OPNsense firewall sync
-- [ ] Example HA automations
-- [ ] Per-owner schedule policies (e.g. kid devices blocked after 10pm)
-- [ ] Web-push directly from netwatch (skip the MQTT roundtrip for notifications)
-- [ ] Multi-controller support
+Netwatch is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may
+use, change, and share it for noncommercial purposes. See [NOTICE](NOTICE).
