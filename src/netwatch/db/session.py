@@ -9,8 +9,10 @@ We expose:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from typing import Any
 
 from sqlalchemy import Connection, event
 from sqlalchemy.engine import Engine  # noqa: F401  re-exported for type clarity
@@ -22,6 +24,7 @@ from sqlalchemy.ext.asyncio import (
 )
 
 from netwatch.config import Settings
+from netwatch.db import migrate
 from netwatch.db.models import Base
 from netwatch.logging import get_logger
 
@@ -42,6 +45,12 @@ async def init_db(settings: Settings) -> None:
     data_dir.mkdir(parents=True, exist_ok=True)
     log.info("db.open", data_dir=str(data_dir), path=str(db_path), url=db_url)
 
+    version = migrate.stored_version(db_path)
+    if version is not None and version < migrate.LATEST:
+        await asyncio.to_thread(migrate.back_up, db_path, version)
+    elif version is not None and version > migrate.LATEST:
+        log.warning("db.newer_than_netwatch", schema=version, supported=migrate.LATEST)
+
     _engine = create_async_engine(
         db_url,
         echo=False,
@@ -50,33 +59,66 @@ async def init_db(settings: Settings) -> None:
     )
 
     @event.listens_for(_engine.sync_engine, "connect")
-    def _set_sqlite_pragmas(dbapi_conn: Connection, _: object) -> None:  # pragma: no cover
+    def _set_sqlite_pragmas(dbapi_conn: Any, _: object) -> None:  # pragma: no cover
         cur = dbapi_conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA synchronous=NORMAL")
         cur.execute("PRAGMA foreign_keys=ON")
+        # Deleted text is overwritten, so a replaced password does not linger in the file.
+        cur.execute("PRAGMA secure_delete=ON")
         cur.close()
 
     async with _engine.begin() as conn:
+        # Python's driver does not open a transaction for schema changes itself.
+        await conn.exec_driver_sql("BEGIN IMMEDIATE")
         await conn.run_sync(Base.metadata.create_all)
-        await conn.run_sync(_add_missing_columns)
+        if version is None:
+            await conn.run_sync(migrate.mark_new)
+        else:
+            await conn.run_sync(_add_missing_columns)
+            await conn.run_sync(migrate.upgrade, version)
 
     _session_factory = async_sessionmaker(_engine, expire_on_commit=False)
-
-    from netwatch.db.seed import seed_default_policies_if_empty
-
-    await seed_default_policies_if_empty()
 
     from netwatch.auth.bootstrap import ensure_cookie_secret
 
     ensure_cookie_secret(settings)
+    await _encrypt_plain_secrets(settings)
 
     # Load DB-backed config into the settings object.
     await settings.load_from_db()
 
     from netwatch.auth.oidc import registry as oidc_registry
 
-    await oidc_registry.reload()
+    await oidc_registry.reload(settings.secret_box)
+
+
+async def _encrypt_plain_secrets(settings: Settings) -> None:
+    """Earlier versions and imported snapshots hold passwords in plain text."""
+    from sqlalchemy import select
+
+    from netwatch.config import SECRET_FIELDS
+    from netwatch.db.models import AppConfig, OAuthProvider
+
+    box = settings.secret_box
+    changed = False
+    async with session_scope() as session:
+        for row in (await session.scalars(select(AppConfig))).all():
+            fields = SECRET_FIELDS.get(row.key, ())
+            sealed = {
+                key: box.seal(value) if key in fields and isinstance(value, str) else value
+                for key, value in row.value.items()
+            }
+            changed |= sealed != row.value
+            row.value = sealed
+        for provider in (await session.scalars(select(OAuthProvider))).all():
+            secret = box.seal(provider.client_secret)
+            changed |= secret != provider.client_secret
+            provider.client_secret = secret
+    if changed:
+        async with get_engine().connect() as conn:
+            await conn.exec_driver_sql("VACUUM")
+            await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
 
 
 def _add_missing_columns(conn: Connection) -> None:
@@ -137,8 +179,8 @@ def _canonicalize_mac_rows(conn: Connection, normalize_mac: Callable[[str], str]
     device_rows = conn.execute(text("SELECT mac FROM devices")).fetchall()
     groups: dict[str, list[str]] = {}
     for (mac,) in device_rows:
-        canonical = normalize_mac(mac)
-        groups.setdefault(canonical, []).append(mac)
+        canonical = normalize_mac(str(mac))
+        groups.setdefault(canonical, []).append(str(mac))
 
     device_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(devices)")).fetchall()]
     quoted_cols = ", ".join(f'"{col}"' for col in device_cols)
@@ -153,7 +195,7 @@ def _canonicalize_mac_rows(conn: Connection, normalize_mac: Callable[[str], str]
         if canonical not in macs:
             conn.execute(
                 text(
-                    f"INSERT INTO devices ({quoted_cols}) "
+                    f"INSERT INTO devices ({quoted_cols}) "  # noqa: S608
                     f"SELECT {select_cols} FROM devices WHERE mac = :keeper"
                 ),
                 {"canonical": canonical, "keeper": keeper},

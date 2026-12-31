@@ -18,6 +18,7 @@ from netwatch.auth.oidc.providers import BaseOIDCProvider, build_provider
 from netwatch.db.models import OAuthProvider as OAuthProviderRow
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
+from netwatch.secretbox import SecretBox
 
 log = get_logger(__name__)
 
@@ -26,7 +27,7 @@ _providers: dict[str, BaseOIDCProvider] = {}
 _lock = asyncio.Lock()
 
 
-async def reload() -> None:
+async def reload(box: SecretBox) -> None:
     """Re-read all enabled providers from the DB."""
 
     async with _lock:
@@ -39,6 +40,7 @@ async def reload() -> None:
         new: dict[str, BaseOIDCProvider] = {}
         for row in rows:
             try:
+                row.client_secret = box.open(row.client_secret)
                 new[row.name] = build_provider(row)
             except Exception as exc:
                 log.warning("oidc.provider.invalid", name=row.name, error=repr(exc))

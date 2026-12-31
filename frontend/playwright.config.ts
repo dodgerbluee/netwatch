@@ -1,6 +1,6 @@
 import { defineConfig } from '@playwright/test';
 
-const baseURL = 'http://127.0.0.1:18099';
+const baseURL = 'http://127.0.0.1:' + (process.env['NETWATCH_UI_PORT'] || '18099');
 
 export default defineConfig({
   testDir: './e2e',

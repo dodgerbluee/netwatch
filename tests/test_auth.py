@@ -130,16 +130,16 @@ def test_authentik_to_identity_extracts_groups():
     ident = prov.to_identity(
         {
             "sub": "abc-123",
-            "preferred_username": "Greg",
-            "email": "greg@example.com",
-            "name": "Greg Foo",
+            "preferred_username": "Alex",
+            "email": "alex@example.com",
+            "name": "Alex Foo",
             "groups": ["admin", "users"],
         }
     )
     assert ident.subject == "abc-123"
-    assert ident.username == "greg"
-    assert ident.email == "greg@example.com"
-    assert ident.display_name == "Greg Foo"
+    assert ident.username == "alex"
+    assert ident.email == "alex@example.com"
+    assert ident.display_name == "Alex Foo"
     assert ident.groups == ["admin", "users"]
 
 

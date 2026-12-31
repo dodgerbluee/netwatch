@@ -12,9 +12,11 @@ from netwatch.unifi.events import NetworkEvent
 
 @pytest.fixture(autouse=True)
 def _reset_cooldowns():
+    from netwatch.auth.guard import limiter
     from netwatch.policy import cooldown
 
     cooldown.reset()
+    limiter.reset()
     yield
     cooldown.reset()
 
@@ -28,7 +30,7 @@ def mac() -> str:
 def make_event(mac: str):
     def _factory(
         *,
-        ssid: str = "kidnapped bandwidth",
+        ssid: str = "Playroom",
         event_mac: str | None = None,
         event: SightingEvent = SightingEvent.CONNECTED,
         hostname: str = "test-host",
@@ -77,7 +79,7 @@ def make_device(mac: str):
 def make_policy():
     def _factory(
         *,
-        ssid: str = "kidnapped bandwidth",
+        ssid: str = "Playroom",
         allow_kinds: list[str] | None = None,
         allow_owners: list[str] | None = None,
         auto_block_unknown: bool = True,
@@ -87,7 +89,7 @@ def make_policy():
             internal_name="Kids",
             vlan=40,
             allow_kinds=allow_kinds or ["personal"],
-            allow_owners=allow_owners or ["natalie", "gregory", "noah", "hayden"],
+            allow_owners=allow_owners or ["sam", "robin", "jo", "kim"],
             auto_block_unknown=auto_block_unknown,
         )
 

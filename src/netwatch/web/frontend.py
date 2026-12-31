@@ -51,16 +51,29 @@ def fields(row: Any, columns: str) -> dict[str, Any]:
 
 
 def register_frontend(app: FastAPI, index: Path) -> None:
-    if index.is_file():
+    built = index.is_file()
 
-        async def render_frontend() -> FileResponse:
-            return FileResponse(index, headers={"Cache-Control": "no-cache"})
+    async def render_frontend() -> FileResponse:
+        if not built:
+            raise HTTPException(503, "The frontend is not built. See Development in the README.")
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
-        for path in ("/", "/networks", "/policies", "/history", "/mqtt", "/device/{mac}"):
-            app.add_api_route(path, render_frontend, include_in_schema=False)
+    for path in (
+        "/",
+        "/networks",
+        "/policies",
+        "/history",
+        "/mqtt",
+        "/device/{mac}",
+        "/settings",
+        "/settings/{tab}",
+        "/admin",
+        "/admin/{tab}",
+    ):
+        app.add_api_route(path, render_frontend, include_in_schema=False)
 
     @app.get("/api/ui/inventory")
-    async def inventory(request: Request) -> dict[str, Any]:
+    async def inventory() -> dict[str, Any]:
         async with session_scope() as session:
             devices = (
                 await session.scalars(
@@ -71,13 +84,10 @@ def register_frontend(app: FastAPI, index: Path) -> None:
             ).all()
             policies = await list_policies(session)
             owners = await list_owners(session)
-        user = request.state.user
         return {
             "devices": [fields(device, DEVICE_FIELDS) for device in devices],
             "policies": [fields(policy, POLICY_FIELDS) for policy in policies],
             "owners": owners,
-            "user": user.display_name or user.username,
-            "enforcement": app.state.settings.enforcement_enabled,
         }
 
     @app.post("/api/ui/remember")

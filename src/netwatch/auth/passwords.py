@@ -8,8 +8,13 @@ the hash string, so future rotations don't break existing logins.
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import InvalidHashError, VerificationError
+
+MIN_LENGTH = 10
+MAX_LENGTH = 1024
 
 # memory_cost in KiB, time_cost in iterations, parallelism in threads.
 # Defaults are RFC 9106 "second recommended option" sized down a touch for
@@ -26,9 +31,26 @@ _hasher = PasswordHasher(
 def hash_password(plaintext: str) -> str:
     """Return an argon2id hash string ready to store in the DB."""
 
-    if not plaintext or len(plaintext) < 8:
-        raise ValueError("password must be at least 8 characters")
+    if len(plaintext) < MIN_LENGTH:
+        raise ValueError(f"Use a password of at least {MIN_LENGTH} characters.")
+    if len(plaintext) > MAX_LENGTH:
+        raise ValueError(f"Use a password of at most {MAX_LENGTH} characters.")
     return _hasher.hash(plaintext)
+
+
+def rehash(plaintext: str) -> str:
+    """Hash a password that already signs someone in, whatever its length."""
+    return _hasher.hash(plaintext)
+
+
+def waste_time(plaintext: str) -> None:
+    """Take as long as a real check, so timing does not reveal which names exist."""
+    verify_password(plaintext, _decoy())
+
+
+@lru_cache(maxsize=1)
+def _decoy() -> str:
+    return _hasher.hash("no account has this password")
 
 
 def verify_password(plaintext: str, stored_hash: str) -> bool:
@@ -38,7 +60,7 @@ def verify_password(plaintext: str, stored_hash: str) -> bool:
         return False
     try:
         return _hasher.verify(stored_hash, plaintext)
-    except VerifyMismatchError:
+    except (VerificationError, InvalidHashError):
         return False
 
 

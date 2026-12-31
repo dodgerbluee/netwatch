@@ -1,3 +1,3 @@
-"""Web UI: htmx + Tailwind + Jinja2."""
+"""Web UI: JSON endpoints, the Angular app and the sign-in pages."""
 
 from __future__ import annotations

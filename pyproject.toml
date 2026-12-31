@@ -22,7 +22,6 @@ dependencies = [
     # db
     "sqlalchemy[asyncio] >=2.0,<3",
     "aiosqlite >=0.20,<1",
-    "alembic >=1.13,<2",
 
     # http / unifi
     "httpx >=0.27,<1",
@@ -33,7 +32,7 @@ dependencies = [
 
     # auth
     "argon2-cffi >=23.1,<26",
-    "itsdangerous >=2.2,<3",
+    "cryptography >=43",
     "authlib >=1.3,<2",
 
     # logging
@@ -103,7 +102,7 @@ warn_unused_ignores = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["aiomqtt.*", "alembic.*"]
+module = ["aiomqtt.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

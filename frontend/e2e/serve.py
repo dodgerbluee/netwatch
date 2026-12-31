@@ -1,5 +1,6 @@
 """Serve the packaged frontend against an isolated, synthetic Netwatch database."""
 
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -149,4 +150,4 @@ if __name__ == "__main__":
                 "commands": controller.commands,
             }
 
-        uvicorn.run(app, host="127.0.0.1", port=18099)
+        uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("NETWATCH_UI_PORT", "18099")))

@@ -1,78 +1,28 @@
-<!DOCTYPE html>
-<html lang="en" class="nw-bridge">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>netwatch · login</title>
-  <script src="/static/tailwind.js"></script>
-  <script src="/static/appearance.js"></script>
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-  <link rel="apple-touch-icon" sizes="180x180" href="/static/icons/netwatch-180.png">
-  <link rel="manifest" href="/static/manifest.webmanifest">
-  <meta name="apple-mobile-web-app-title" content="Netwatch">
-  <link rel="stylesheet" href="/static/account-shell.css">
-  <link rel="stylesheet" href="/static/bridge.css">
-</head>
-<body class="min-h-screen flex items-center justify-center px-4">
-  <main class="bridge-auth max-w-sm w-full bg-slate-900/80 border border-slate-800 rounded-xl p-6 space-y-4">
-    <div class="flex items-center justify-between gap-2 flex-wrap"><span class="bridge-brand"><img src="/static/favicon.svg" width="36" height="36" alt=""> Netwatch</span><label class="bridge-theme">Appearance
-        <select class="nw-select" data-theme-picker><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select>
-      </label></div>
-    <h1 class="text-2xl font-bold">Sign in</h1>
-
-    {% if error %}
-      <div role="alert" class="text-sm text-rose-300 bg-rose-500/10 border border-rose-500/40 rounded-md px-3 py-2">
-        {{ error }}
-      </div>
-    {% endif %}
-
-    <form method="post" action="/login" class="space-y-3 text-sm">
-      <input type="hidden" name="next" value="{{ next }}" />
-      <label class="block">
-        <span class="text-slate-400">Username</span>
-        <input name="username" required autocomplete="username"
-               class="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5 font-mono" />
-      </label>
-      <label class="block">
-        <span class="text-slate-400">Password</span>
-        <input type="password" name="password" required autocomplete="current-password"
-               class="mt-1 w-full bg-slate-950 border border-slate-700 rounded px-2 py-1.5" />
-      </label>
-      <label class="inline-flex items-center gap-2">
-        <input type="checkbox" name="remember" checked />
-        <span class="text-slate-400">Remember me for 30 days</span>
-      </label>
-      <button class="w-full px-3 py-2 rounded-md border border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/10">
-        Sign in
-      </button>
-    </form>
-
-    <div id="oidc-providers" class="space-y-2"></div>
-
-    <script>
-      // Render any configured OIDC providers as "Sign in with X" buttons.
-      (async () => {
-        try {
-          const r = await fetch("/auth/oidc/providers");
-          if (!r.ok) return;
-          const { providers } = await r.json();
-          if (!providers || !providers.length) return;
-          const container = document.getElementById("oidc-providers");
-          const next = new URLSearchParams(location.search).get("next") || "{{ next }}";
-          const divider = document.createElement("div");
-          divider.className = "text-xs text-slate-500 text-center";
-          divider.textContent = "— or —";
-          container.appendChild(divider);
-          for (const p of providers) {
-            const a = document.createElement("a");
-            a.href = `/auth/oidc/login?provider=${encodeURIComponent(p.name)}&next=${encodeURIComponent(next)}`;
-            a.className = "block w-full text-center px-3 py-2 rounded-md border border-slate-700 text-slate-200 hover:border-emerald-500/40 hover:text-emerald-300 text-sm";
-            a.textContent = `Sign in with ${p.display_name}`;
-            container.appendChild(a);
-          }
-        } catch {}
-      })();
-    </script>
-  </main>
-</body>
-</html>
+{% extends "_auth.html" %}
+{% block title %}Sign in{% endblock %}
+{% block heading %}Sign in{% endblock %}
+{% block intro %}
+{% if auth.cookie_secure %}
+<p class="error" id="needs-https" hidden>
+  This address does not use HTTPS, so your browser will not keep you signed in.
+  Open Netwatch at its HTTPS address.
+</p>
+<script>document.getElementById('needs-https').hidden = isSecureContext;</script>
+{% endif %}
+{% endblock %}
+{% block form %}
+<form method="post" action="/login">
+  <input type="hidden" name="next" value="{{ next }}">
+  <label>Username<input name="username" value="{{ username or '' }}" required autocomplete="username" autocapitalize="none" autofocus></label>
+  <label>Password<input type="password" name="password" required autocomplete="current-password"></label>
+  <label class="check"><input type="checkbox" name="remember" value="true" checked>
+    Stay signed in for up to {{ auth.session_lifetime_days }} day{{ '' if auth.session_lifetime_days == 1 else 's' }}</label>
+  <button class="primary">Sign in</button>
+</form>
+{% if providers %}
+<p class="divider">or</p>
+{% for provider in providers %}
+<a class="button" href="/auth/oidc/login?provider={{ provider.name | urlencode }}&amp;next={{ next | urlencode }}">Sign in with {{ provider.display_name }}</a>
+{% endfor %}
+{% endif %}
+{% endblock %}
