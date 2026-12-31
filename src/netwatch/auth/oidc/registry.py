@@ -10,9 +10,8 @@ on an existing provider invalidates its discovery entry.
 from __future__ import annotations
 
 import asyncio
-from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from netwatch.auth.oidc.discovery import invalidate_cache
 from netwatch.auth.oidc.providers import BaseOIDCProvider, build_provider
@@ -25,6 +24,8 @@ log = get_logger(__name__)
 
 
 _providers: dict[str, BaseOIDCProvider] = {}
+# The exact issuer of each, or the typed address until someone has signed in.
+_issuers: dict[str, str] = {}
 _lock = asyncio.Lock()
 
 
@@ -54,6 +55,10 @@ async def reload(box: SecretBox) -> None:
 
         _providers.clear()
         _providers.update(new)
+        _issuers.clear()
+        _issuers.update(
+            {row.name: row.issuer or row.issuer_url.rstrip("/") for row in rows if row.name in new}
+        )
         log.info("oidc.providers.reloaded", count=len(_providers))
 
 
@@ -61,22 +66,26 @@ def get(name: str) -> BaseOIDCProvider | None:
     return _providers.get(name)
 
 
+async def learn_issuer(name: str, issuer: str) -> None:
+    """Keep the exact issuer a provider reported. It can differ from the typed address."""
+    if _issuers.get(name) == issuer:
+        return
+    async with session_scope() as session:
+        await session.execute(
+            update(OAuthProviderRow).where(OAuthProviderRow.name == name).values(issuer=issuer)
+        )
+    if name in _providers:
+        _issuers[name] = issuer
+
+
 def recognises(*, name: str, issuer: str, subject: str, without: str = "") -> bool:
-    """Whether a usable provider can vouch for this account, as the callback matches it.
-
-    The issuer a provider reports may differ a little from the address an admin typed, so
-    for the provider the account was connected to, the same host is enough.
+    """Whether a usable provider can vouch for this account, exactly as the callback finds it:
+    by issuer, or by provider name for people connected before issuers were recorded.
     """
-
-    def matches(provider: BaseOIDCProvider) -> bool:
-        address = provider.issuer_url.rstrip("/")
-        if issuer and address == issuer:
-            return True
-        same_host = urlsplit(address).netloc == urlsplit(issuer).netloc
-        return provider.name == name and (not issuer or same_host)
-
     return bool(subject) and any(
-        matches(provider) for provider in _providers.values() if provider.name != without
+        _issuers[provider] == issuer if issuer else provider == name
+        for provider in _providers
+        if provider != without
     )
 
 

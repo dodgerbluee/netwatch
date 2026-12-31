@@ -205,7 +205,7 @@ export async function copy(value: string): Promise<void> {
           <nw-row heading="Profile" [detail]="[user().display_name, user().username, user().email].filter(isText).join(' · ')">
             <nw-avatar [name]="user().display_name || user().username" [url]="user().avatar" />
             <button type="button" aria-label="Edit profile" (click)="open.set('profile')">Edit</button></nw-row>
-          <nw-row heading="Password" [detail]="user().has_password ? 'Changing it signs out your other devices.' : 'You sign in with single sign-on.'">
+          <nw-row heading="Password" [detail]="user().has_password ? user().is_admin ? 'Changing it signs out your other devices and cancels your unused invites.' : 'Changing it signs out your other devices.' : 'You sign in with single sign-on.'">
             @if (user().has_password) { <button type="button" aria-label="Change password" (click)="open.set('password')">Change</button> }</nw-row>
           @if (user().sso || session().providers.length) {
             <nw-row heading="Single sign-on" [badge]="user().sso ? 'Connected' : ''" tone="good"

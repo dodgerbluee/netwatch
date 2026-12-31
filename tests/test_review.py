@@ -5,21 +5,29 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sqlite3
 import stat
 import subprocess
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import structlog
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
 
+from netwatch.auth import guard
 from netwatch.auth.bootstrap import KeyLostError
 from netwatch.auth.guard import Limiter, by_account
+from netwatch.auth.names import clean_username
+from netwatch.auth.oidc import registry
 from netwatch.auth.passwords import AT_ONCE, WAITING, in_turn
 from netwatch.config import BootSettings, Settings
+from netwatch.db import migrate
 from netwatch.db.models import Invite, OAuthProvider, User
 from netwatch.db.session import dispose_engine, init_db, session_scope
 from netwatch.web.app import create_app
@@ -31,9 +39,9 @@ __all__ = ["app", "sso"]
 PROVIDER = {"display_name": "Home", "issuer_url": "https://id.example.com", "client_id": "id"}
 
 
-async def change(username, **values):
+async def change(who, /, **values):
     async with session_scope() as session:
-        await session.execute(update(User).where(User.username == username).values(**values))
+        await session.execute(update(User).where(User.username == who).values(**values))
 
 
 def fresh(app):
@@ -227,35 +235,60 @@ async def test_an_admin_can_delete_the_copies_made_before_upgrades(app):
     assert (data / ".cookie_secret").exists()
 
 
-def test_the_entrypoint_never_changes_what_a_link_points_to(tmp_path):
-    """`chown` and `setpriv` are stand-ins: real ones need root. They record their arguments."""
-    tools, data = tmp_path / "bin", tmp_path / "data"
+@pytest.fixture
+def start(tmp_path):
+    """Runs the start script as "root". `chown` and `setpriv` are stand-ins: real ones need root."""
+    tools, data, log = tmp_path / "bin", tmp_path / "data", tmp_path / "log"
     tools.mkdir()
     data.mkdir()
-    outside = tmp_path / "outside"
-    outside.write_text("not ours")
-    (data / "link").symlink_to(outside)
     script = (Path(__file__).parents[1] / "docker-entrypoint.sh").read_text()
     entry = tmp_path / "entry.sh"
     # `netwatch` is not a user on this machine, so ask for files that are not root's instead.
     entry.write_text(script.replace("! -user netwatch", "! -user 0"))
-    log = tmp_path / "log"
     for name, body in {
         "id": "echo 0",
         "chown": f'echo "$@" >> {log}',
-        "setpriv": 'shift 3; exec "$@"',
-        "netwatch": f"echo started >> {log}",
+        "setpriv": 'shift 3; AS=netwatch exec "$@"',
+        "netwatch": f'echo "started as ${{AS:-root}}" >> {log}',
     }.items():
         (tools / name).write_text(f"#!/bin/sh\n{body}\n")
         (tools / name).chmod(0o755)
-    path = f"{tools}:{os.environ['PATH']}"
-    env = {"PATH": path, "NETWATCH_DATA_DIR": str(data)}
-    subprocess.run(["/bin/sh", str(entry)], env=env, check=True, timeout=20)
-    owned, started = log.read_text().splitlines()
-    assert started == "started"
+    env = {"PATH": f"{tools}:{os.environ['PATH']}", "NETWATCH_DATA_DIR": str(data)}
+
+    def run():
+        subprocess.run(["/bin/sh", str(entry)], env=env, check=True, timeout=20)
+        return log.read_text().splitlines()
+
+    return data, run
+
+
+def test_the_entrypoint_never_changes_what_a_link_points_to(start, tmp_path):
+    data, run = start
+    outside = tmp_path / "outside"
+    outside.write_text("not ours")
+    (data / "link").symlink_to(outside)
+    owned, started = run()
+    assert started == "started as netwatch"
     assert owned.startswith("-h netwatch:netwatch ")
     assert f"{data}/./link" in owned
     assert str(outside) not in owned
+
+
+def test_a_read_only_file_does_not_bring_root_back(start):
+    data, run = start
+    for name in ("netwatch.db.old", "netwatch.db", "netwatch.db-wal", ".cookie_secret"):
+        (data / name).write_text("x")
+        (data / name).chmod(0o400)
+    assert run()[-1] == "started as netwatch"
+    assert stat.S_IMODE((data / "netwatch.db").stat().st_mode) == 0o600
+    assert stat.S_IMODE((data / ".cookie_secret").stat().st_mode) == 0o600
+    assert stat.S_IMODE((data / "netwatch.db.old").stat().st_mode) == 0o400
+
+
+def test_root_stays_only_when_a_file_could_not_be_handed_over(start):
+    data, run = start
+    (data / "netwatch.db").symlink_to("/etc/passwd")  # Not ours, and not writable.
+    assert run()[-1] == "started as root"
 
 
 async def test_a_session_says_how_many_policies_there_are(app):
@@ -449,3 +482,259 @@ async def test_old_plain_text_is_gone_from_the_raw_files(tmp_path, monkeypatch, 
     left = conn.execute("SELECT count(*) FROM app_config WHERE key = 'scrub_pending'").fetchone()
     conn.close()
     assert left == (0,)
+
+
+# ----- second review: what someone controls, and rights that outlive their giver --------------
+
+
+async def test_a_member_cannot_forge_a_known_browser_for_an_admin(app, sso):
+    settings = app.state.settings
+    for bad in ("bo\0admin", "bo\nb", "bo\u200bb", "bo\u202eb", "bo\x7fb"):
+        with pytest.raises(ValueError, match="invisible"):
+            clean_username(bad)
+    assert clean_username(" Zoë-李 ") == "zoë-李"
+
+    bad = "x\0admin"
+    form = {"username": bad, "password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD}
+    async with browser(app) as admin, browser(app) as member, browser(app) as guest:
+        await login(admin, "admin")
+        await login(member, "viewer")
+        rename = {"username": bad, "current_password": PASSWORD}
+        assert (await member.put("/api/ui/account/profile", json=rename)).status_code == 400
+        assert (await admin.post("/api/ui/admin/users", json=form)).status_code == 400
+        where = f"/api/ui/admin/users/{await user_id('viewer')}"
+        assert (await admin.put(where, json={"username": bad})).status_code == 400
+        link = (await admin.post("/api/ui/admin/invites", json={})).json()["url"]
+        assert (await guest.post(link, data=form)).status_code == 400
+        sso.username = bad
+        assert await finish(guest) == "/login?error=sso_bad_name"
+        assert await person(bad) is None
+
+        # Even with such a name already stored, a mark is good for its own account only.
+        await change("viewer", username=bad)
+        await member.get("/api/ui/session")
+        cookie = member.cookies["netwatch_device"]
+        device, _, mark = cookie.partition(".")
+        for forged in (cookie, f"{device}\\0x.{mark}", f"{device}%00x.{mark}"):
+            request = SimpleNamespace(cookies={"netwatch_device": forged})
+            assert guard.known_device(request, settings, await person("admin")) == ""
+        request = SimpleNamespace(cookies={"netwatch_device": cookie})
+        assert guard.known_device(request, settings, await person(bad)) == device
+        # An older name like that does not stop an admin from disabling the account.
+        assert (await admin.put(where, json={"username": bad, "is_disabled": True})).is_success
+
+
+async def test_known_browsers_share_a_total_and_end_with_the_password(app, monkeypatch):
+    checked = []
+    data = {"username": "admin", "password": "wrong"}
+    async with (
+        browser(app) as one,
+        browser(app) as two,
+        browser(app) as three,
+        browser(app) as stranger,
+    ):
+        for client in (one, two, three):
+            await login(client, "admin")
+            await client.get("/api/ui/session")
+        away = {"X-Forwarded-For": "100.64.9.9"}
+        for _ in range(40):  # A stranger uses up the address and never touches the owner's total.
+            await stranger.post("/login", data=data, headers=away)
+        with monkeypatch.context() as patch:
+            patch.setattr("netwatch.auth.guard.verify_password", lambda *a: bool(checked.append(a)))
+            for client in (one, two, three):
+                for _ in range(20):
+                    await client.post("/login", data=data)
+        assert len(checked) == 30
+
+        by_account.reset()
+        guard.by_device.reset()
+        body = {"current_password": PASSWORD, "new_password": NEW_PASSWORD}
+        assert (await one.put("/api/ui/account/password", json=body)).is_success
+        request = SimpleNamespace(cookies={"netwatch_device": two.cookies["netwatch_device"]})
+        assert guard.known_device(request, app.state.settings, await person("admin")) == ""
+
+
+@pytest.mark.parametrize("end", ["disable", "demote", "delete", "password", "leave", "database"])
+async def test_an_invite_ends_with_its_makers_rights(app, end):
+    await change("viewer", is_admin=True)
+    maker = await user_id("viewer")
+    where = f"/api/ui/admin/users/{maker}"
+    body = {"username": "viewer", "is_admin": True}
+    form = {"username": "back", "password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD}
+    async with browser(app) as admin, browser(app) as member, browser(app) as guest:
+        await login(admin, "admin")
+        await login(member, "viewer")
+        link = (await member.post("/api/ui/admin/invites", json={"is_admin": True})).json()["url"]
+        kept = (await admin.post("/api/ui/admin/invites", json={})).json()["url"]
+        made = (await admin.get("/api/ui/admin/invites")).json()
+        assert [row["created_by"] for row in made] == ["viewer", "admin"]
+        assert (await guest.get(link)).status_code == 200
+        if end == "disable":
+            assert (await admin.put(where, json=body | {"is_disabled": True})).is_success
+        elif end == "demote":
+            assert (await admin.put(where, json=body | {"is_admin": False})).is_success
+        elif end == "delete":
+            assert (await admin.delete(where)).is_success
+        elif end == "password":
+            assert (await admin.put(where, json=body | {"password": NEW_PASSWORD})).is_success
+        elif end == "leave":
+            confirm = {"current_password": PASSWORD}
+            gone = await member.request("DELETE", "/api/ui/account", json=confirm)
+            assert gone.is_success
+        else:  # Changed behind Netwatch's back: the invite is still there, and still refused.
+            await change("viewer", is_admin=False)
+        assert (await guest.get(link)).status_code == 404
+        assert (await guest.post(link, data=form)).status_code == 404
+        assert await person("back") is None
+        if end != "database":
+            left = (await admin.get("/api/ui/admin/invites")).json()
+            assert [row["created_by"] for row in left] == ["admin"]
+        assert (await guest.get(kept)).status_code == 200
+
+
+async def test_an_unfinished_connection_ends_with_the_sessions(app, sso):
+    async with browser(app) as client, browser(app) as admin:
+        await login(client, "viewer")
+        await login(admin, "admin")
+        url = "/api/ui/account/sso/home"
+        assert (await client.post(url, json={"current_password": PASSWORD})).is_success
+        where = f"/api/ui/admin/users/{await user_id('viewer')}"
+        body = {"username": "viewer", "password": NEW_PASSWORD}
+        assert (await admin.put(where, json=body)).is_success
+        await client.get("/auth/oidc/callback?code=c&state=st")
+        assert (await person("viewer")).oidc_subject == ""
+
+
+async def test_invites_without_a_maker_are_cancelled_by_the_upgrade(app):
+    settings = app.state.settings
+    await dispose_engine()
+    conn = sqlite3.connect(settings.db_path)
+    conn.executescript("""
+        DROP TABLE invites;
+        CREATE TABLE invites (id INTEGER PRIMARY KEY, token VARCHAR(64), note VARCHAR(128),
+            is_admin BOOLEAN, expires_at DATETIME);
+        INSERT INTO invites VALUES (1, 'x', 'Casey', 1, '2099-01-01 00:00:00.000000');
+        ALTER TABLE oauth_providers DROP COLUMN issuer;
+        PRAGMA user_version = 1;
+    """)
+    conn.close()
+    with structlog.testing.capture_logs() as logs:
+        await init_db(fresh(app))
+    assert [e["count"] for e in logs if e["event"] == "db.invites.cancelled"] == [1]
+    async with browser(app) as client:
+        await login(client, "admin")
+        assert (await client.get("/api/ui/admin/invites")).json() == []
+        assert (await client.post("/api/ui/admin/invites", json={})).is_success
+        assert (await client.get("/api/ui/admin/sign-in")).is_success
+
+
+async def test_only_one_first_account_is_made_when_two_people_race(tmp_path):
+    settings = Settings(boot=BootSettings(_env_file=None, data_dir=tmp_path))
+    await init_db(settings)
+    form = {"password": NEW_PASSWORD, "password_confirm": NEW_PASSWORD}
+    async with browser(create_app(settings=settings)) as client:
+        names = [f"person{n}" for n in range(6)]
+        await asyncio.gather(*(client.post("/setup", data=form | {"username": n}) for n in names))
+    async with session_scope() as session:
+        assert len((await session.scalars(select(User))).all()) == 1
+    await dispose_engine()
+
+
+async def test_can_sign_in_means_the_exact_issuer(app, sso):
+    sso.issuer = "https://id.example.com/o/two"
+    viewer = {"oidc_provider": "home", "oidc_subject": "s-1", "password_hash": ""}
+    await change("viewer", **viewer, oidc_issuer="https://id.example.com/o/one", is_admin=True)
+
+    async def ways(client):
+        users = (await client.get("/api/ui/admin/users")).json()
+        return {user["username"]: user["can_sign_in"] for user in users}
+
+    async with browser(app) as admin, browser(app) as guest:
+        await login(admin, "admin")
+        # Another path on the same host is refused at sign-in, so it must not count here.
+        assert await finish(guest) != "/"
+        assert (await ways(admin))["viewer"] is False
+        where = f"/api/ui/admin/users/{await user_id('admin')}"
+        assert (await admin.put(where, json={"username": "admin"})).status_code == 409
+        # The issuer a provider really reports is kept, even when the typed address differs.
+        await change("viewer", oidc_issuer="")
+        assert await finish(guest) == "/"
+        assert (await ways(admin))["viewer"] is True
+        await registry.reload(app.state.settings.secret_box)
+        assert (await ways(admin))["viewer"] is True
+
+
+async def test_a_new_provider_with_an_old_name_does_not_inherit_its_people(app, sso):
+    await change("viewer", oidc_provider="home", oidc_subject="s-1", oidc_issuer="")
+    async with browser(app) as admin, browser(app) as guest:
+        await login(admin, "admin")
+        [old] = (await admin.get("/api/ui/admin/sign-in")).json()["providers"]
+        assert (await admin.delete(f"/api/ui/admin/providers/{old['id']}")).is_success
+        new = PROVIDER | {"issuer_url": "https://other.example.com", "client_secret": "x"}
+        assert (await admin.post("/api/ui/admin/providers", json=new)).is_success
+        sso.issuer, sso.username = "https://other.example.com", "somebody"
+        assert await finish(guest) == "/login?error=sso_no_account"
+
+
+# ----- second review: disk space and odd files ------------------------------------------------
+
+
+async def test_a_failed_clean_up_does_not_stop_netwatch(tmp_path, monkeypatch):
+    def pending():
+        with closing(sqlite3.connect(tmp_path / "netwatch.db")) as conn:
+            return conn.execute(
+                "SELECT count(*) FROM app_config WHERE key = 'scrub_pending'"
+            ).fetchone()[0]
+
+    settings = Settings(boot=BootSettings(_env_file=None, data_dir=tmp_path))
+    await init_db(settings)
+    await dispose_engine()
+    with closing(sqlite3.connect(tmp_path / "netwatch.db")) as conn, conn:
+        value = json.dumps({"host": "", "password": "plain-invented"})
+        conn.execute("REPLACE INTO app_config VALUES ('mqtt', ?, '2026-01-01')", (value,))
+
+    def full():
+        raise OperationalError("VACUUM", {}, sqlite3.OperationalError("database or disk is full"))
+
+    with monkeypatch.context() as patch, structlog.testing.capture_logs() as logs:
+        patch.setattr("netwatch.db.session.get_engine", full)
+        await init_db(settings)
+    assert [e["error"] for e in logs if e["event"] == "db.clean_up.failed"] == [
+        "database or disk is full"
+    ]
+    assert settings.mqtt.password == "plain-invented"
+    await dispose_engine()
+    assert pending() == 1
+    await init_db(settings)
+    await dispose_engine()
+    assert pending() == 0
+
+
+async def test_an_upgrade_without_room_for_the_copy_changes_nothing(app, monkeypatch):
+    path = app.state.settings.db_path
+    await dispose_engine()
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA user_version = 0")
+    before = path.read_bytes()
+    monkeypatch.setattr(shutil, "disk_usage", lambda _: SimpleNamespace(free=1_000_000))
+    with pytest.raises(migrate.NoSpaceError, match="Nothing was changed"):
+        await init_db(fresh(app))
+    assert path.read_bytes() == before
+    assert list((path.parent / "backups").iterdir()) == []
+
+
+async def test_odd_files_among_the_copies_are_skipped(app, tmp_path):
+    folder = app.state.settings.data_dir / "backups"
+    folder.mkdir()
+    (folder / "netwatch-schema0-a.db").write_text("old")
+    (folder / "netwatch-schema0-b.db").symlink_to(tmp_path / "missing")
+    (folder / "netwatch-schema0-c.db").symlink_to("/etc/passwd")
+    (folder / "netwatch-schema0-d.db").mkdir()
+    async with browser(app) as client:
+        await login(client, "admin")
+        rows = (await client.get("/api/ui/admin/backups")).json()
+        assert [row["name"] for row in rows] == ["netwatch-schema0-a.db"]
+    for _ in range(4):  # Pruning steps over them too.
+        migrate.back_up(app.state.settings.db_path, 1)
+    assert (folder / "netwatch-schema0-d.db").is_dir()
+    assert len(migrate.stored_copies(app.state.settings.db_path)) == migrate.BACKUPS_KEPT

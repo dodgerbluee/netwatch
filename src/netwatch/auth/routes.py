@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -14,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from netwatch.auth import guard
 from netwatch.auth.deps import safe_next
+from netwatch.auth.names import clean_username
 from netwatch.auth.oidc import registry as oidc_registry
 from netwatch.auth.passwords import (
     MIN_LENGTH,
@@ -31,12 +33,16 @@ from netwatch.logging import get_logger
 from netwatch.version import VERSION
 
 log = get_logger(__name__)
+first_account = asyncio.Lock()
 
 # Codes the single sign-on callback may send back to this page.
 SIGN_IN_ERRORS = {
     "sso_failed": "Single sign-on did not finish. Please try again.",
     "sso_expired": "That sign-in took too long. Please try again.",
     "sso_unavailable": "That sign-in service is switched off or cannot be reached.",
+    "sso_bad_name": (
+        "Your username at that service cannot be used here. Ask an administrator to add you."
+    ),
     "sso_no_account": "There is no Netwatch account for you. Ask an administrator to add one.",
     "sso_not_connected": (
         "An account with that name or email exists, but it is not connected to this sign-in. "
@@ -87,9 +93,10 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
                 display_name=display_name,
             )
 
-        name = username.strip().lower()
-        if not 2 <= len(name) <= 64:
-            return again("Use a username of 2 to 64 characters.")
+        try:
+            name = clean_username(username)
+        except ValueError as exc:
+            return again(str(exc))
         if password != password_confirm:
             return again("The passwords do not match.")
         try:
@@ -99,21 +106,25 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         except BusyError as exc:
             return again(exc.detail, exc.status_code)
 
-        if plain_http and settings.auth.cookie_secure:
-            # The browser would drop a Secure cookie here and sign-in could never work.
-            settings.auth.cookie_secure = False
-            await settings.save_section("auth", settings.auth.to_dict())
-        async with session_scope() as session:
-            user = User(
-                username=name,
-                display_name=(display_name or username).strip(),
-                source=UserSource.LOCAL,
-                password_hash=password_hash,
-                is_admin=True,
-            )
-            session.add(user)
-            await session.flush()
-            token = await start_session(session, request, user, settings)
+        # The first check was before the password was hashed, so someone else may have been quicker.
+        async with first_account:
+            if await guard.has_users():
+                return RedirectResponse("/login", status_code=303)
+            if plain_http and settings.auth.cookie_secure:
+                # The browser would drop a Secure cookie here and sign-in could never work.
+                settings.auth.cookie_secure = False
+                await settings.save_section("auth", settings.auth.to_dict())
+            async with session_scope() as session:
+                user = User(
+                    username=name,
+                    display_name=(display_name or username).strip(),
+                    source=UserSource.LOCAL,
+                    password_hash=password_hash,
+                    is_admin=True,
+                )
+                session.add(user)
+                await session.flush()
+                token = await start_session(session, request, user, settings)
         log.info("auth.setup.admin_created", username=name)
         response = RedirectResponse("/", status_code=303)
         set_session_cookie(response, request, token, settings)
@@ -149,9 +160,10 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         async with session_scope() as session:
             if await session.scalar(_open_invite(select(Invite.id), token)) is None:
                 return page(request, "join.html", 404, gone=True)
-        name = username.strip().lower()
-        if not 2 <= len(name) <= 64:
-            return again("Use a username of 2 to 64 characters.")
+        try:
+            name = clean_username(username)
+        except ValueError as exc:
+            return again(str(exc))
         if password != password_confirm:
             return again("The passwords do not match.")
         try:
@@ -232,15 +244,15 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         if len(name) > guard.MAX_USERNAME:  # No account has one, so do not count or log it.
             username = ""
             return again("That username or password is not right.", 401)
-        counted = guard.what_counts(request, settings, name)
-        if not guard.allow_attempt(counted):
-            log.warning("auth.login.limited", username=name, address=guard.client_address(request))
-            return again("Too many attempts. Wait a minute and try again.", 429)
         # Do not hold a database connection while waiting for a turn to check the password.
         who = select(User).where(User.username == name)
         async with session_scope() as session:
             user = await session.scalar(who)
         stored = user.password_hash if user else ""
+        counted = guard.what_counts(request, settings, name, user)
+        if not guard.allow_attempt(counted):
+            log.warning("auth.login.limited", username=name, address=guard.client_address(request))
+            return again("Too many attempts. Wait a minute and try again.", 429)
         try:
             right = await guard.check_password(counted, password, stored)
             stronger = await in_turn(rehash, password) if right and needs_rehash(stored) else ""
@@ -275,7 +287,13 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
 
 
 def _open_invite(statement: Any, token: str) -> Any:
-    return statement.where(Invite.token == token_hash(token), Invite.expires_at > datetime.now(UTC))
+    """An invite is only as good as its maker: they must still be an administrator."""
+    makers = select(User.id).where(User.is_admin.is_(True), User.is_disabled.is_(False))
+    return statement.where(
+        Invite.token == token_hash(token),
+        Invite.expires_at > datetime.now(UTC),
+        Invite.created_by.in_(makers),
+    )
 
 
 async def start_session(

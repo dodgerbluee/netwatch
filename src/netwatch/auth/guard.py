@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import json
 import secrets
 import time
 from collections.abc import Awaitable, Callable
@@ -205,15 +206,19 @@ by_address, by_account, by_device = Limiter(), Limiter(), Limiter()
 Counted = list[tuple[Limiter, str, int]]
 
 
-def what_counts(request: Request, settings: Settings, username: str) -> Counted:
+def what_counts(request: Request, settings: Settings, username: str, user: User | None) -> Counted:
     """What a guess counts against.
 
     A browser that signed in to this account before has its own count, so a stranger who
     keeps guessing cannot lock its owner out. For the same reason, guesses from the
     internet and from the home network are counted apart.
     """
-    if device := known_device(request, settings, username):
-        return [(by_device, device, ATTEMPTS_PER_ADDRESS)]
+    if user is not None and (device := known_device(request, settings, user)):
+        # Strangers cannot get such a mark, so they cannot use up this account's total.
+        return [
+            (by_device, device, ATTEMPTS_PER_ADDRESS),
+            (by_account, f"known {user.id}", ATTEMPTS_PER_ACCOUNT),
+        ]
     address = client_address(request)
     try:
         near = "home" if ipaddress.ip_network(address).is_private else "internet"
@@ -236,27 +241,29 @@ def forget_attempt(counted: Counted) -> None:
         limiter.give_back(key)
 
 
-def _device_mark(settings: Settings, device: str, username: str) -> str:
+def _device_mark(settings: Settings, device: str, user: User) -> str:
+    """Signs the id, which nobody chooses, never the name. JSON keeps the parts apart.
+    A new password has a new hash, which ends every older mark.
+    """
     key = settings.auth.cookie_secret.encode()
-    return hmac.new(key, f"device\0{device}\0{username}".encode(), hashlib.sha256).hexdigest()
+    signed = json.dumps(["known device", device, user.id, user.password_hash])
+    return hmac.new(key, signed.encode(), hashlib.sha256).hexdigest()
 
 
-def known_device(request: Request, settings: Settings, username: str) -> str:
+def known_device(request: Request, settings: Settings, user: User) -> str:
     """The id of a browser that has signed in to this account, or an empty string."""
     device, _, mark = request.cookies.get(DEVICE_COOKIE, "").partition(".")
-    ours = _device_mark(settings, device, username)
+    ours = _device_mark(settings, device, user)
     return device if hmac.compare_digest(mark.encode(), ours.encode()) else ""
 
 
-def remember_device(
-    request: Request, response: Response, settings: Settings, username: str
-) -> None:
+def remember_device(request: Request, response: Response, settings: Settings, user: User) -> None:
     """Grants nothing by itself: the password is still needed."""
-    device = known_device(request, settings, username) or secrets.token_urlsafe(16)
+    device = known_device(request, settings, user) or secrets.token_urlsafe(16)
     https = "https" in (request.url.scheme, request.headers.get("x-forwarded-proto", ""))
     response.set_cookie(
         DEVICE_COOKIE,
-        f"{device}.{_device_mark(settings, device, username)}",
+        f"{device}.{_device_mark(settings, device, user)}",
         max_age=400 * 86400,
         httponly=True,
         secure=settings.auth.cookie_secure or https,

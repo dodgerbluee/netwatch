@@ -151,6 +151,7 @@ test('an invite link lets one person join', async ({ page, browser }) => {
   const link = await page.getByRole('dialog', { name: 'Your invite link' }).getByLabel('Link').inputValue();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Cancel invite Casey' })).toBeVisible();
+  await expect(page.getByText('Made by Alex.')).toBeVisible();
 
   const guest = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
   await guest.goto(link);

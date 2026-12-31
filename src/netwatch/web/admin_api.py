@@ -27,8 +27,8 @@ from netwatch.web.account_api import (
     avatar_urls,
     checked_hash,
     clean_email,
-    clean_username,
     load_user,
+    new_username,
     save_unique,
 )
 from netwatch.web.frontend import fields
@@ -106,7 +106,7 @@ def build_router(settings: Settings) -> APIRouter:
 
     @router.post("/users", status_code=201)
     async def add_user(body: UserForm) -> dict[str, bool]:
-        username, new_hash = clean_username(body.username), await checked_hash(body.password)
+        username, new_hash = new_username(body.username), await checked_hash(body.password)
         async with session_scope() as session:
             session.add(
                 User(
@@ -124,10 +124,11 @@ def build_router(settings: Settings) -> APIRouter:
 
     @router.put("/users/{user_id}")
     async def edit_user(user_id: int, body: UserForm, request: Request) -> dict[str, bool]:
-        username, email = clean_username(body.username), clean_email(body.email)
+        email = clean_email(body.email)
         new_hash = await checked_hash(body.password) if body.password else ""
         async with session_scope() as session:
             user = await load_user(session, user_id)
+            username = new_username(body.username, user.username)
             mine = user_id == current_user(request).id
             if mine and (new_hash or (username, email) != (user.username, user.email)):
                 raise HTTPException(
@@ -154,6 +155,7 @@ def build_router(settings: Settings) -> APIRouter:
         async with session_scope() as session:
             user = await load_user(session, user_id)
             await keep_an_admin(session, leaving=user)
+            await revoke_all_for_user(session, user.id)
             await session.delete(user)
         log.info("admin.user.deleted", username=user.username)
         return {"ok": True}
@@ -236,6 +238,7 @@ def build_router(settings: Settings) -> APIRouter:
             if moved:
                 # The same service at a new address: the people connected to it stay
                 # connected, and its new issuer is recorded when each signs in.
+                row.issuer = ""
                 await session.execute(
                     update(User).where(User.oidc_provider == row.name).values(oidc_issuer="")
                 )
@@ -247,6 +250,13 @@ def build_router(settings: Settings) -> APIRouter:
         async with session_scope() as session:
             row = await _provider(session, provider_id)
             await keep_an_admin(session, without_provider=row.name)
+            # A later provider may get the same name. It must not vouch for these people
+            # unless it really is the same service.
+            await session.execute(
+                update(User)
+                .where(User.oidc_provider == row.name, User.oidc_issuer == "")
+                .values(oidc_issuer=row.issuer or row.issuer_url.rstrip("/"))
+            )
             await session.delete(row)
         await oidc_registry.reload(settings.secret_box)
         return {"ok": True}
@@ -268,16 +278,16 @@ def build_router(settings: Settings) -> APIRouter:
         return [
             {
                 "name": path.name,
-                "size": path.stat().st_size,
-                "created_at": datetime.fromtimestamp(path.stat().st_mtime, UTC),
+                "size": found.st_size,
+                "created_at": datetime.fromtimestamp(found.st_mtime, UTC),
             }
-            for path in stored_copies(settings.db_path)
+            for path, found in stored_copies(settings.db_path)
         ]
 
     @router.delete("/backups/{name}")
     async def delete_backup(name: str, request: Request) -> dict[str, bool]:
         # Only a name from the list, so the request cannot point anywhere else.
-        path = next((p for p in stored_copies(settings.db_path) if p.name == name), None)
+        path = next((p for p, _ in stored_copies(settings.db_path) if p.name == name), None)
         if path is None:
             raise HTTPException(404, "That copy was already deleted.")
         path.unlink(missing_ok=True)
@@ -290,8 +300,18 @@ def build_router(settings: Settings) -> APIRouter:
     async def invites() -> list[dict[str, Any]]:
         async with session_scope() as session:
             await session.execute(delete(Invite).where(Invite.expires_at <= datetime.now(UTC)))
-            rows = (await session.scalars(select(Invite).order_by(Invite.id))).all()
-        return [fields(row, "id note is_admin expires_at") for row in rows]
+            rows = (
+                await session.execute(
+                    select(Invite, User)
+                    .join(User, User.id == Invite.created_by)
+                    .order_by(Invite.id)
+                )
+            ).all()
+        return [
+            fields(row, "id note is_admin expires_at")
+            | {"created_by": maker.display_name or maker.username}
+            for row, maker in rows
+        ]
 
     @router.post("/invites", status_code=201)
     async def invite(body: InviteForm, request: Request) -> dict[str, str]:
@@ -302,6 +322,7 @@ def build_router(settings: Settings) -> APIRouter:
                     token=token_hash(token),
                     note=body.note.strip(),
                     is_admin=body.is_admin,
+                    created_by=current_user(request).id,
                     expires_at=datetime.now(UTC) + INVITE_LIFETIME,
                 )
             )

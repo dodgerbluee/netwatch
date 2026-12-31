@@ -52,5 +52,9 @@ def reset_password(settings: Settings, username: str) -> int:
             (password_hash, row[0]),
         )
         conn.execute("DELETE FROM sessions WHERE user_id = ?", (row[0],))
+        # Whoever had the old password may have left other ways in.
+        made = "SELECT 1 FROM pragma_table_info('invites') WHERE name = 'created_by'"
+        if conn.execute(made).fetchone():
+            conn.execute("DELETE FROM invites WHERE created_by = ?", (row[0],))
     print(f"{name} can now sign in with the new password.")
     return 0

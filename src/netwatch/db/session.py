@@ -16,6 +16,7 @@ from typing import Any
 
 from sqlalchemy import Connection, event
 from sqlalchemy.engine import Engine  # noqa: F401  re-exported for type clarity
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -83,7 +84,16 @@ async def init_db(settings: Settings) -> None:
     from netwatch.auth.bootstrap import ensure_cookie_secret
 
     await ensure_cookie_secret(settings)
-    await _encrypt_plain_secrets(settings)
+    try:
+        await _encrypt_plain_secrets(settings)
+    except DBAPIError as exc:
+        # A full disk, usually. Watching the network matters more, so start anyway.
+        log.error(
+            "db.clean_up.failed",
+            error=str(exc.orig),
+            effect="Old passwords may still be readable in the database file. Free some disk "
+            "space and restart. Netwatch tries again at every start.",
+        )
 
     # Load DB-backed config into the settings object.
     await settings.load_from_db()

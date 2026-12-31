@@ -279,6 +279,10 @@ class Invite(Base):
     token: Mapped[str] = mapped_column(String(64), unique=True)  # SHA-256 of the link's token.
     note: Mapped[str] = mapped_column(String(128), default="")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    # It stops working when this person is no longer an administrator.
+    created_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
@@ -304,6 +308,8 @@ class OAuthProvider(Base):
     # OIDC discovery is run against `{issuer_url}/.well-known/openid-configuration`
     # so admins don't paste per-endpoint URLs.
     issuer_url: Mapped[str] = mapped_column(String(512))
+    # What the service calls itself, learned when someone signs in.
+    issuer: Mapped[str] = mapped_column(String(512), default="", server_default="")
     # Comma-separated scopes string for easy admin editing.
     scopes: Mapped[str] = mapped_column(String(255), default="openid,profile,email")
     auto_register: Mapped[bool] = mapped_column(Boolean, default=True)
