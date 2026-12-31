@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import re
+import secrets
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
+from netwatch.auth.access import can_sign_in, keep_an_admin
 from netwatch.auth.guard import current_user, require_admin
 from netwatch.auth.oidc import registry as oidc_registry
 from netwatch.auth.oidc.discovery import fetch_discovery, invalidate_cache
 from netwatch.auth.oidc_routes import callback_url
-from netwatch.auth.sessions import revoke_all_for_user
+from netwatch.auth.sessions import revoke_all_for_user, token_hash
 from netwatch.config import AuthConfig, Settings
-from netwatch.db.models import OAuthProvider, OAuthProviderKind, User, UserSource
+from netwatch.db.migrate import stored_copies
+from netwatch.db.models import Invite, OAuthProvider, OAuthProviderKind, User, UserSource
 from netwatch.db.session import session_scope
 from netwatch.health import describe
 from netwatch.logging import get_logger, recent_logs
@@ -24,13 +28,14 @@ from netwatch.web.account_api import (
     checked_hash,
     clean_email,
     clean_username,
-    keep_an_admin,
     load_user,
     save_unique,
 )
 from netwatch.web.frontend import fields
 
 log = get_logger(__name__)
+
+INVITE_LIFETIME = timedelta(days=7)
 
 
 class UserForm(BaseModel):
@@ -41,6 +46,11 @@ class UserForm(BaseModel):
     password: str = ""
     is_admin: bool = False
     is_disabled: bool = False
+
+
+class InviteForm(BaseModel):
+    note: str = Field(default="", max_length=128)
+    is_admin: bool = False
 
 
 class SignInForm(BaseModel):
@@ -87,6 +97,7 @@ def build_router(settings: Settings) -> APIRouter:
             fields(user, "id username display_name email is_admin is_disabled last_login_at")
             | {
                 "has_password": bool(user.password_hash),
+                "can_sign_in": user.is_disabled or can_sign_in(user),
                 "sso": user.oidc_provider if user.oidc_subject else "",
                 "avatar": avatars.get(user.id, ""),
             }
@@ -95,7 +106,7 @@ def build_router(settings: Settings) -> APIRouter:
 
     @router.post("/users", status_code=201)
     async def add_user(body: UserForm) -> dict[str, bool]:
-        username = clean_username(body.username)
+        username, new_hash = clean_username(body.username), await checked_hash(body.password)
         async with session_scope() as session:
             session.add(
                 User(
@@ -103,7 +114,7 @@ def build_router(settings: Settings) -> APIRouter:
                     display_name=body.display_name.strip(),
                     email=clean_email(body.email),
                     source=UserSource.LOCAL,
-                    password_hash=checked_hash(body.password),
+                    password_hash=new_hash,
                     is_admin=body.is_admin,
                 )
             )
@@ -114,7 +125,7 @@ def build_router(settings: Settings) -> APIRouter:
     @router.put("/users/{user_id}")
     async def edit_user(user_id: int, body: UserForm, request: Request) -> dict[str, bool]:
         username, email = clean_username(body.username), clean_email(body.email)
-        new_hash = checked_hash(body.password) if body.password else ""
+        new_hash = await checked_hash(body.password) if body.password else ""
         async with session_scope() as session:
             user = await load_user(session, user_id)
             mine = user_id == current_user(request).id
@@ -122,8 +133,8 @@ def build_router(settings: Settings) -> APIRouter:
                 raise HTTPException(
                     400, "Change your own username, email and password in Settings, under Account."
                 )
-            if body.is_disabled or not body.is_admin:
-                await keep_an_admin(session, user)
+            if user.is_admin and (body.is_disabled or not body.is_admin):
+                await keep_an_admin(session, leaving=user)
             ends_sessions = bool(new_hash or body.is_disabled or body.is_admin != user.is_admin)
             user.username, user.email = username, email
             user.display_name = body.display_name.strip()
@@ -142,7 +153,7 @@ def build_router(settings: Settings) -> APIRouter:
     async def delete_user(user_id: int) -> dict[str, bool]:
         async with session_scope() as session:
             user = await load_user(session, user_id)
-            await keep_an_admin(session, user)
+            await keep_an_admin(session, leaving=user)
             await session.delete(user)
         log.info("admin.user.deleted", username=user.username)
         return {"ok": True}
@@ -169,6 +180,7 @@ def build_router(settings: Settings) -> APIRouter:
                     "id name display_name issuer_url client_id scopes enabled "
                     "auto_register default_admin",
                 )
+                | {"needs_secret": _unreadable(settings, row)}
                 for row in rows
             ],
         }
@@ -213,6 +225,10 @@ def build_router(settings: Settings) -> APIRouter:
             moved = row.issuer_url.rstrip("/") != values["issuer_url"].rstrip("/")
             if moved and not body.client_secret:
                 raise HTTPException(400, "The address changed, so enter the client secret again.")
+            if not body.client_secret and _unreadable(settings, row):
+                raise HTTPException(400, "The saved secret cannot be read. Enter it again.")
+            if row.enabled and not body.enabled:
+                await keep_an_admin(session, without_provider=row.name)
             if body.client_secret:
                 row.client_secret = settings.secret_box.seal(body.client_secret)
             for key, value in values.items():
@@ -229,7 +245,9 @@ def build_router(settings: Settings) -> APIRouter:
     @router.delete("/providers/{provider_id}")
     async def remove_provider(provider_id: int) -> dict[str, bool]:
         async with session_scope() as session:
-            await session.delete(await _provider(session, provider_id))
+            row = await _provider(session, provider_id)
+            await keep_an_admin(session, without_provider=row.name)
+            await session.delete(row)
         await oidc_registry.reload(settings.secret_box)
         return {"ok": True}
 
@@ -242,6 +260,61 @@ def build_router(settings: Settings) -> APIRouter:
         except Exception as exc:
             raise HTTPException(502, describe(exc)) from exc
         return {"message": "The service answered at this address."}
+
+    # ----- copies made before upgrades and imports ----------------------------
+
+    @router.get("/backups")
+    async def backups() -> list[dict[str, Any]]:
+        return [
+            {
+                "name": path.name,
+                "size": path.stat().st_size,
+                "created_at": datetime.fromtimestamp(path.stat().st_mtime, UTC),
+            }
+            for path in stored_copies(settings.db_path)
+        ]
+
+    @router.delete("/backups/{name}")
+    async def delete_backup(name: str, request: Request) -> dict[str, bool]:
+        # Only a name from the list, so the request cannot point anywhere else.
+        path = next((p for p in stored_copies(settings.db_path) if p.name == name), None)
+        if path is None:
+            raise HTTPException(404, "That copy was already deleted.")
+        path.unlink(missing_ok=True)
+        log.info("admin.backup.deleted", name=name, by=current_user(request).id)
+        return {"ok": True}
+
+    # ----- invites -------------------------------------------------------------
+
+    @router.get("/invites")
+    async def invites() -> list[dict[str, Any]]:
+        async with session_scope() as session:
+            await session.execute(delete(Invite).where(Invite.expires_at <= datetime.now(UTC)))
+            rows = (await session.scalars(select(Invite).order_by(Invite.id))).all()
+        return [fields(row, "id note is_admin expires_at") for row in rows]
+
+    @router.post("/invites", status_code=201)
+    async def invite(body: InviteForm, request: Request) -> dict[str, str]:
+        token = secrets.token_urlsafe(32)
+        async with session_scope() as session:
+            session.add(
+                Invite(
+                    token=token_hash(token),
+                    note=body.note.strip(),
+                    is_admin=body.is_admin,
+                    expires_at=datetime.now(UTC) + INVITE_LIFETIME,
+                )
+            )
+        log.info("admin.invite.created", admin=body.is_admin, by=current_user(request).id)
+        # Shown once: only a hash is stored.
+        base = settings.auth.external_url.rstrip("/") or str(request.base_url).rstrip("/")
+        return {"url": f"{base}/join/{token}"}
+
+    @router.delete("/invites/{invite_id}")
+    async def revoke_invite(invite_id: int) -> dict[str, bool]:
+        async with session_scope() as session:
+            await session.execute(delete(Invite).where(Invite.id == invite_id))
+        return {"ok": True}
 
     # ----- logs --------------------------------------------------------------
 
@@ -261,6 +334,14 @@ def _provider_values(body: ProviderForm) -> dict[str, Any]:
         "client_id": body.client_id.strip(),
         "scopes": body.scopes.strip() or "openid,profile,email",
     }
+
+
+def _unreadable(settings: Settings, row: OAuthProvider) -> bool:
+    try:
+        settings.secret_box.open(row.client_secret)
+    except ValueError:
+        return True
+    return False
 
 
 async def _provider(session: Any, provider_id: int) -> OAuthProvider:

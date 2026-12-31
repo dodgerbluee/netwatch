@@ -87,6 +87,7 @@ class App {
   readonly mutationError = signal('');
   readonly confirm = signal<Confirmation | null>(null);
   readonly deviceForm = signal<'' | 'approve' | 'edit'>('');
+  readonly isAdmin = computed(() => !!this.session()?.user.is_admin);
   readonly policyForm = signal<Policy | 'new' | null>(null);
   readonly kinds = KINDS;
   readonly tabs = [['overview', 'Overview'], ['access', 'Access'], ['activity', 'Activity']];
@@ -265,7 +266,7 @@ class App {
       this.detail.set(device);
       this.sightings.set(history);
       this.actions.set(events);
-      const linked = this.page === '/policies' && inventory.policies.find(policy => policy.ssid === this.param('ssid'));
+      const linked = this.isAdmin() && this.page === '/policies' && inventory.policies.find(policy => policy.ssid === this.param('ssid'));
       if (linked) {
         this.setParam('ssid', '', true);
         this.policyForm.set(linked);
@@ -376,7 +377,7 @@ class App {
     const name = policy.internal_name || policy.ssid;
     this.confirm.set({
       title: `Delete ${name}?`, label: 'Delete policy', danger: true,
-      description: 'Netwatch stops checking this network. Devices keep their approvals.',
+      description: 'Netwatch stops checking this network. Devices keep their approvals, and devices that are blocked now stay blocked until you unblock them.',
       run: async () => {
         await this.api.send('DELETE', '/policies/' + encodeURIComponent(policy.ssid));
         this.policyChanged('Policy deleted.');

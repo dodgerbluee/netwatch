@@ -367,10 +367,22 @@ async def test_a_new_installation_has_no_policies(tmp_path):
 
 async def test_policies_can_be_added_once_and_deleted(app):
     async with browser(app) as client:
-        await login(client, "viewer")
+        await login(client, "admin")
         url = "/policies/Attic%20%2F%20Loft"
         assert (await client.post(url, data={"create": "true"})).json()["ssid"] == "Attic / Loft"
         assert (await client.post(url, data={"create": "true"})).status_code == 409
         assert (await client.post(url, data={"vlan": "5"})).is_success
+        async with browser(app) as other:
+            await login(other, "viewer")
+            for refused in (
+                other.post(url, data={"vlan": "6"}),
+                other.post("/policies/New", data={"create": "true"}),
+                other.delete(url),
+            ):
+                assert (await refused).status_code == 403
+            seen = (await other.get("/api/ui/inventory")).json()["policies"]
+            assert [(p["ssid"], p["vlan"]) for p in seen] == [("Attic / Loft", 5)]
+            # Single devices stay as they were: anyone signed in may block one.
+            assert (await other.post("/devices/02:00:00:00:00:01/block")).is_success
         assert (await client.delete(url)).is_success
         assert (await client.delete(url)).status_code == 404

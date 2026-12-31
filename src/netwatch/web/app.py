@@ -4,7 +4,7 @@ Mounted endpoints:
   GET  /, /networks, ...  the Angular frontend
   /api/ui/*               its data (see frontend, account_api, admin_api, integrations_api)
   POST /devices/{mac}/*   mutate device (approve / rename / owner / networks / block)
-  POST /policies/{ssid}   add or edit a network policy; DELETE removes it
+  POST /policies/{ssid}   add or edit a network policy; DELETE removes it (admins)
   GET  /healthz           liveness (no deps)
   GET  /readyz            readiness (checks DB)
   GET  /export            stream a consistent SQLite snapshot
@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -197,7 +197,7 @@ def _register_routes(app: FastAPI) -> None:
 
     # ----- Policies CRUD -------------------------------------------------
 
-    @app.post("/policies/{ssid:path}")
+    @app.post("/policies/{ssid:path}", dependencies=[Depends(guard.require_admin)])
     async def update_policy(
         ssid: str,
         internal_name: Annotated[str, Form()] = "",
@@ -227,7 +227,7 @@ def _register_routes(app: FastAPI) -> None:
             )
         return {"ssid": policy.ssid, "ok": True}
 
-    @app.delete("/policies/{ssid:path}")
+    @app.delete("/policies/{ssid:path}", dependencies=[Depends(guard.require_admin)])
     async def delete_policy(ssid: str) -> dict[str, bool]:
         async with session_scope() as session:
             policy = await get_policy(session, ssid)

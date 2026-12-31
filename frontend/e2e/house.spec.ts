@@ -56,7 +56,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     const forms: [string, string][] = [
       ['/device/02:00:00:00:00:04', 'Approve device'], ['/policies', 'Add policy'], ['/settings/integrations', 'Edit UniFi'],
       ['/settings/account', 'Edit profile'], ['/admin/users', 'Edit Jamie'], ['/admin/sign-in', 'Add provider'],
-      ['/device/02:00:00:00:00:01', 'Block device'],
+      ['/device/02:00:00:00:00:01', 'Block device'], ['/admin/users', 'Invite'],
     ];
     for (const [path, button] of forms) {
       await page.goto(path);
@@ -116,6 +116,69 @@ test('a policy can be added, edited and deleted, and focus comes back', async ({
   await page.getByRole('dialog', { name: 'Delete Garden?' }).getByRole('button', { name: 'Delete policy' }).click();
   await expect(edit).toHaveCount(0);
   await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('someone who is not an admin sees policies but cannot change them', async ({ page }) => {
+  await signIn(page, '/policies?ssid=Workshop%20%2F%20IoT', 'viewer');
+  await expect(page.getByText('Workshop', { exact: true })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /policy|Edit/ })).toHaveCount(0);
+});
+
+test('with no policies the empty list offers one, and enforcement warns', async ({ page }) => {
+  await page.route('**/api/ui/inventory', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), policies: [] } });
+  });
+  await page.route('**/api/ui/session', async route => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), policies: 0, enforcement: true } });
+  });
+  await signIn(page, '/policies');
+  await expect(page.getByRole('heading', { name: 'No policies yet' })).toBeVisible();
+  await page.getByRole('button', { name: 'Add policy' }).click();
+  await expect(page.getByRole('dialog', { name: 'Add policy' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.goto('/settings/protection');
+  await expect(page.getByText('Enforcement is on, but there are no policies.')).toBeVisible();
+});
+
+test('an invite link lets one person join', async ({ page, browser }) => {
+  await signIn(page, '/admin/users');
+  await page.getByRole('button', { name: 'Invite', exact: true }).click();
+  await page.getByLabel('Who is it for?').fill('Casey');
+  await page.getByRole('button', { name: 'Create link' }).click();
+  const link = await page.getByRole('dialog', { name: 'Your invite link' }).getByLabel('Link').inputValue();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Cancel invite Casey' })).toBeVisible();
+
+  const guest = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  await guest.goto(link);
+  expect(await layoutProblems(guest)).toEqual([]);
+  await guest.getByLabel('Username').fill('casey');
+  await guest.getByLabel('Password', { exact: true }).fill('an-invented-password');
+  await guest.getByLabel('Confirm password').fill('an-invented-password');
+  await guest.getByRole('button', { name: 'Create account' }).click();
+  await expect(guest.getByRole('heading', { name: 'Devices' })).toBeVisible();
+  await guest.goto(link);
+  await expect(guest.getByRole('heading', { name: 'This invite does not work' })).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Edit casey' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Cancel invite Casey' })).toHaveCount(0);
+});
+
+test('Admin shows who cannot sign in and deletes old copies', async ({ page }) => {
+  await signIn(page, '/admin/users');
+  const row = page.getByRole('button', { name: 'Edit sam' });
+  await expect(row.getByText('Cannot sign in')).toBeVisible();
+  await row.click();
+  await expect(page.getByRole('dialog').getByText('Set a password so this person can sign in.')).toBeVisible();
+  await page.goto('/admin/backups');
+  const remove = page.getByRole('button', { name: /^Delete netwatch-schema0/ });
+  await remove.click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Delete copy' }).click();
+  await expect(remove).toHaveCount(0);
 });
 
 test('unsaved edits are kept until someone discards them', async ({ page }) => {
@@ -181,15 +244,17 @@ test('profile, picture and password can be changed', async ({ page }) => {
   await dialog.getByLabel('Email').fill('jamie@example.com');
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog.getByRole('alert')).toBeVisible();
+  // One dialog holds the picture too, and a refused save keeps everything typed.
+  await dialog.getByLabel('Picture', { exact: true }).setInputFiles('../src/netwatch/web/static/icons/netwatch-180.png');
+  await dialog.getByLabel('Zoom').fill('2');
   await dialog.getByLabel('Current password').fill(PASSWORD);
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('jamie@example.com')).toBeVisible();
-
-  await page.getByRole('button', { name: 'Change picture' }).click();
-  await dialog.getByLabel('Picture', { exact: true }).setInputFiles('../src/netwatch/web/static/icons/netwatch-180.png');
-  await dialog.getByLabel('Zoom').fill('2');
-  await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(page.locator('.account nw-avatar img')).toBeVisible();
+  await page.getByRole('button', { name: 'Edit profile' }).click();
+  await dialog.getByLabel('Remove picture').check();
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('.account nw-avatar img')).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Change password' }).click();
   await dialog.getByLabel('Current password').fill(PASSWORD);

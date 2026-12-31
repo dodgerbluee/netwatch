@@ -107,6 +107,9 @@ The container starts as root only to take over `/data` from earlier versions, th
 | `NETWATCH_HTTP_PORT` | `8099` | Web UI port |
 | `NETWATCH_DATA_DIR` | `/data` | SQLite database location |
 
+Because it no longer runs as root, a `NETWATCH_HTTP_PORT` below 1024 may be refused on some hosts.
+Keep 8099 inside the container and map the port you want, for example `"80:8099"`.
+
 ## First run
 
 1. Open `http://localhost:8099` and create the first administrator.
@@ -119,7 +122,14 @@ Behind an HTTPS proxy, set the address people use in **Admin → Sign-in → Ses
 the HTTPS option there. Single sign-on providers are on the same page. People connect their own
 account in **Settings → Account**; a matching name or email never connects one by itself.
 
-If no administrator can sign in, set a new password from the server:
+To add someone, use **Admin → Users → Add user**, or **Invite** for a link that works once and
+expires after 7 days. Only administrators can add, change, or delete policies. Anyone who is
+signed in can approve and block single devices.
+
+Older versions let people in when their name or email matched. An account that has no password,
+and whose single sign-on provider was removed or renamed, can no longer sign in that way. After an
+upgrade, those accounts are named in the log and marked **Cannot sign in** in **Admin → Users**.
+Set a password for each one there. If no administrator can sign in, do it from the server:
 
 ```bash
 docker exec -it netwatch netwatch reset-password NAME
@@ -216,9 +226,13 @@ docker compose pull && docker compose up -d
 ```
 
 When an upgrade changes the database, Netwatch first saves a copy in `/data/backups` and keeps
-the last three. To go back to an older version, stop Netwatch, replace `/data/netwatch.db` with
+the last three. **These copies stay readable.** One made before passwords were encrypted holds the
+passwords for UniFi, MQTT, and other services, and sign-ins that may still work, as plain text.
+Once the new version works, delete them in **Admin → Backups**. To go back to an older version, stop Netwatch, replace `/data/netwatch.db` with
 that copy, delete `netwatch.db-wal` and `netwatch.db-shm`, and start the older image. `/data`
 also holds `.cookie_secret`, which decrypts the saved passwords. Keep it with the database.
+If it is lost, enter those passwords again. If it is empty, Netwatch does not start until you
+restore it, or delete it to start over with a new key.
 
 ## Development
 

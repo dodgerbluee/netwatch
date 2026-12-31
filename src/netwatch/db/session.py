@@ -82,7 +82,7 @@ async def init_db(settings: Settings) -> None:
 
     from netwatch.auth.bootstrap import ensure_cookie_secret
 
-    ensure_cookie_secret(settings)
+    await ensure_cookie_secret(settings)
     await _encrypt_plain_secrets(settings)
 
     # Load DB-backed config into the settings object.
@@ -91,6 +91,10 @@ async def init_db(settings: Settings) -> None:
     from netwatch.auth.oidc import registry as oidc_registry
 
     await oidc_registry.reload(settings.secret_box)
+
+    from netwatch.auth.access import report_locked_out
+
+    await report_locked_out()
 
 
 async def _encrypt_plain_secrets(settings: Settings) -> None:

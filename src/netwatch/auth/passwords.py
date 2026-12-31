@@ -8,10 +8,16 @@ the hash string, so future rotations don't break existing logins.
 
 from __future__ import annotations
 
+import asyncio
+import threading
+from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import lru_cache
+from typing import Any
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError
+from fastapi import HTTPException
 
 MIN_LENGTH = 10
 MAX_LENGTH = 1024
@@ -26,6 +32,37 @@ _hasher = PasswordHasher(
     hash_len=32,
     salt_len=16,
 )
+
+
+# Each hash takes 64 MB, so a burst of sign-ins could use up the server's memory.
+AT_ONCE = 3
+WAITING = 9
+_threads = ThreadPoolExecutor(AT_ONCE, thread_name_prefix="password")
+_places = threading.BoundedSemaphore(AT_ONCE + WAITING)
+
+
+class BusyError(HTTPException):
+    """Too many passwords are being checked already."""
+
+    def __init__(self) -> None:
+        super().__init__(429, "Netwatch is busy. Wait a moment and try again.")
+
+
+async def in_turn[T](work: Callable[..., T], *args: Any) -> T:
+    """Hash or check a password on a thread, so everything else keeps running meanwhile.
+
+    The web server must call the functions below only through this one.
+    """
+    if not _places.acquire(blocking=False):
+        raise BusyError
+
+    def leave(_: Future[T]) -> None:
+        _places.release()
+
+    # The place is held until the work ends, even if the person has already gone away.
+    job = _threads.submit(work, *args)
+    job.add_done_callback(leave)
+    return await asyncio.wrap_future(job)
 
 
 def hash_password(plaintext: str) -> str:
@@ -43,9 +80,10 @@ def rehash(plaintext: str) -> str:
     return _hasher.hash(plaintext)
 
 
-def waste_time(plaintext: str) -> None:
+def waste_time(plaintext: str) -> bool:
     """Take as long as a real check, so timing does not reveal which names exist."""
     verify_password(plaintext, _decoy())
+    return False
 
 
 @lru_cache(maxsize=1)

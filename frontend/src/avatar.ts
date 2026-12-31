@@ -1,31 +1,28 @@
-import { Component, ElementRef, inject, input, output, signal, viewChild } from '@angular/core';
-import { Api } from './api';
-import { Modal } from './ui';
+import { Component, ElementRef, input, signal, viewChild } from '@angular/core';
+import { Avatar } from './shell';
 
 const SIZE = 256;
 
+/** The picture part of Edit profile. Nothing is sent until the dialog is saved. */
 @Component({
-  selector: 'nw-avatar-form',
-  imports: [Modal],
+  selector: 'nw-avatar-field',
+  imports: [Avatar],
   template: `
-    <nw-modal #modal heading="Change picture" [run]="save" (dismiss)="dismiss.emit()">
-      <label>Picture<input type="file" name="file" accept="image/*" required (change)="choose($event)"></label>
-      <canvas #canvas class="crop" width="256" height="256" tabindex="0" role="img" [hidden]="!image()"
-        aria-label="Preview. Drag, or use the arrow keys, to move the picture."
-        (pointerdown)="grab($event)" (pointermove)="drag($event)" (keydown)="nudge($event)"></canvas>
-      @if (image()) {
-        <label>Zoom<input type="range" min="1" max="4" step="0.05" value="1" (input)="resize($any($event.target).value)"></label>
-        <small>Drag the picture to move it.</small>
-      }
-      @if (current()) { <button extra type="button" class="quiet destructive" (click)="modal.attempt('run', remove)">Remove picture</button> }
-    </nw-modal>`,
+    @if (!image()) { <div class="inline"><nw-avatar [name]="name()" [url]="current()" />
+      @if (current()) { <label class="check"><input type="checkbox" name="remove_picture">Remove picture</label> }</div> }
+    <canvas #canvas class="crop" width="256" height="256" tabindex="0" role="img" [hidden]="!image()"
+      aria-label="Preview. Drag, or use the arrow keys, to move the picture."
+      (pointerdown)="grab($event)" (pointermove)="drag($event)" (keydown)="nudge($event)"></canvas>
+    @if (image()) {
+      <label>Zoom<input type="range" min="1" max="4" step="0.05" value="1" (input)="resize($any($event.target).value)"></label>
+      <small>Drag the picture to move it.</small>
+    }
+    <label>Picture<input type="file" name="picture" accept="image/*" (change)="choose($event)"></label>`,
 })
-export class AvatarForm {
-  private readonly api = inject(Api);
+export class AvatarField {
   private readonly canvas = viewChild.required<ElementRef<HTMLCanvasElement>>('canvas');
+  readonly name = input('');
   readonly current = input('');
-  readonly saved = output<void>();
-  readonly dismiss = output<void>();
   readonly image = signal<ImageBitmap | null>(null);
   private zoom = 1;
   private x = 0;
@@ -79,15 +76,9 @@ export class AvatarForm {
     context.drawImage(image, (SIZE - width) / 2 + this.x, (SIZE - height) / 2 + this.y, width, height);
   }
 
-  readonly save = async () => {
-    if (!this.image()) throw new Error('This browser cannot open that file. Choose a JPEG or PNG picture.');
-    const blob = await new Promise<Blob | null>(resolve => this.canvas().nativeElement.toBlob(resolve, 'image/jpeg', .9));
-    await this.api.send('PUT', '/api/ui/account/avatar', blob ?? undefined);
-    this.saved.emit();
-  };
-
-  readonly remove = async () => {
-    await this.api.send('DELETE', '/api/ui/account/avatar');
-    this.saved.emit();
-  };
+  /** The cropped picture, or null when none was chosen. */
+  async cropped(): Promise<Blob | null> {
+    if (!this.image()) return null;
+    return new Promise(resolve => this.canvas().nativeElement.toBlob(resolve, 'image/jpeg', .9));
+  }
 }

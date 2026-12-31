@@ -1,7 +1,7 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal, viewChild } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { Api, messageOf } from './api';
-import { AvatarForm } from './avatar';
+import { AvatarField } from './avatar';
 import { Avatar } from './shell';
 import { Theme, setTheme, theme } from './theme';
 import { Confirm, Modal, Row, Toasts } from './ui';
@@ -46,10 +46,10 @@ export function values(data: FormData, numbers: string[] = [], flags: string[] =
             }
           </nw-row>
         }
-        <nw-row heading="Debug API" [badge]="badges[all.api.state]" [tone]="all.api.state === 'on' ? 'good' : ''"
-          detail="Read-only state for troubleshooting at /api/debug, with a key.">
-          <button type="button" (click)="keyAction.set('create')">{{ all.api.state === 'on' ? 'Replace key' : 'Create key' }}</button>
-          @if (all.api.state === 'on') { <button type="button" class="quiet destructive" (click)="keyAction.set('revoke')">Revoke key</button> }
+        <nw-row heading="Debug API" [badge]="badges[all.api.state]" [tone]="all.api.state === 'on' ? 'good' : all.api.state === 'error' ? 'bad' : ''"
+          [detail]="all.api.error || 'Read-only state for troubleshooting at /api/debug, with a key.'">
+          <button type="button" (click)="keyAction.set('create')">{{ all.api.state === 'off' ? 'Create key' : 'Replace key' }}</button>
+          @if (all.api.state !== 'off') { <button type="button" class="quiet destructive" (click)="keyAction.set('revoke')">Revoke key</button> }
         </nw-row>
       } @else { <p class="muted" role="status">Loading integrations…</p> }
     </section>
@@ -93,9 +93,9 @@ export function values(data: FormData, numbers: string[] = [], flags: string[] =
         [run]="remove" (done)="saved()" (dismiss)="removing.set(null)" />
     }
     @if (keyAction() === 'create') {
-      <nw-confirm [heading]="all()?.api?.state === 'on' ? 'Replace the debug key?' : 'Create a debug key?'" [danger]="false"
-        [description]="all()?.api?.state === 'on' ? 'Anything using the current key stops working.' : 'Anyone with the key can read devices, policies and recent activity.'"
-        [action]="all()?.api?.state === 'on' ? 'Replace key' : 'Create key'" [run]="createKey" (dismiss)="keyAction.set('')" />
+      <nw-confirm [heading]="all()?.api?.state === 'off' ? 'Create a debug key?' : 'Replace the debug key?'" [danger]="false"
+        [description]="all()?.api?.state === 'off' ? 'Anyone with the key can read devices, policies and recent activity.' : 'Anything using the current key stops working.'"
+        [action]="all()?.api?.state === 'off' ? 'Create key' : 'Replace key'" [run]="createKey" (dismiss)="keyAction.set('')" />
     } @else if (keyAction() === 'revoke') {
       <nw-confirm heading="Revoke the debug key?" description="Anything using it stops working." action="Revoke key"
         [run]="revokeKey" (done)="saved()" (dismiss)="keyAction.set('')" />
@@ -171,7 +171,7 @@ export async function copy(value: string): Promise<void> {
 
 @Component({
   selector: 'nw-settings',
-  imports: [Avatar, AvatarForm, Confirm, DatePipe, IntegrationsTab, Modal, Row],
+  imports: [Avatar, AvatarField, Confirm, DatePipe, IntegrationsTab, Modal, Row],
   template: `
     <div class="page-heading"><h1>Settings</h1></div>
     <nav class="tabbar" aria-label="Settings sections">
@@ -184,6 +184,9 @@ export async function copy(value: string): Promise<void> {
             [detail]="session().enforcement ? 'Netwatch blocks devices that break a policy.' : 'Netwatch records what it would block, and blocks nothing by itself.'">
             <button type="button" role="switch" class="switch" aria-label="Enforcement" [attr.aria-checked]="session().enforcement" (click)="open.set('enforcement')"></button>
           </nw-row>
+          @if (session().enforcement && !session().policies) {
+            <p class="message bad" role="status">Enforcement is on, but there are no policies. Unknown devices are not blocked until you add one.</p>
+          }
           <nw-row heading="Policies" detail="What each network allows."><a class="button" href="/policies">Manage policies</a></nw-row>
         </section>
       }
@@ -200,10 +203,8 @@ export async function copy(value: string): Promise<void> {
       @case ('account') {
         <section class="panel section" aria-labelledby="account"><h2 id="account">Account</h2>
           <nw-row heading="Profile" [detail]="[user().display_name, user().username, user().email].filter(isText).join(' · ')">
-            <button type="button" aria-label="Edit profile" (click)="open.set('profile')">Edit</button></nw-row>
-          <nw-row heading="Picture" [detail]="user().avatar ? '' : 'Your initial is shown.'">
             <nw-avatar [name]="user().display_name || user().username" [url]="user().avatar" />
-            <button type="button" aria-label="Change picture" (click)="open.set('picture')">Change</button></nw-row>
+            <button type="button" aria-label="Edit profile" (click)="open.set('profile')">Edit</button></nw-row>
           <nw-row heading="Password" [detail]="user().has_password ? 'Changing it signs out your other devices.' : 'You sign in with single sign-on.'">
             @if (user().has_password) { <button type="button" aria-label="Change password" (click)="open.set('password')">Change</button> }</nw-row>
           @if (user().sso || session().providers.length) {
@@ -230,7 +231,7 @@ export async function copy(value: string): Promise<void> {
     @switch (open()) {
       @case ('enforcement') {
         <nw-confirm [heading]="session().enforcement ? 'Turn off enforcement?' : 'Turn on enforcement?'" [danger]="!session().enforcement"
-          [description]="session().enforcement ? 'Netwatch stops blocking by itself. Devices that are blocked now stay blocked.' : 'Netwatch will ask UniFi to block devices that break a policy. Check your policies first.'"
+          [description]="session().enforcement ? 'Netwatch stops blocking by itself. Devices that are blocked now stay blocked.' : session().policies ? 'Netwatch will ask UniFi to block devices that break a policy. Check your policies first.' : 'There are no policies yet, so unknown devices are not blocked until you add one.'"
           [action]="session().enforcement ? 'Turn off' : 'Turn on'" [run]="toggleEnforcement" (done)="saved()" (dismiss)="open.set('')" />
       }
       @case ('profile') {
@@ -238,13 +239,13 @@ export async function copy(value: string): Promise<void> {
           <label>Name<input name="display_name" [value]="user().display_name" maxlength="128" autocomplete="name"></label>
           <label>Username<input name="username" [value]="user().username" required minlength="2" maxlength="64" autocomplete="username" autocapitalize="none"></label>
           <label>Email<input type="email" name="email" [value]="user().email" maxlength="255" autocomplete="email"></label>
+          <nw-avatar-field [name]="user().display_name || user().username" [current]="user().avatar" />
           @if (user().has_password) {
             <label>Current password<input type="password" name="current_password" autocomplete="current-password" aria-describedby="current-hint"></label>
             <small id="current-hint">Needed only to change your username or email.</small>
           }
         </nw-modal>
       }
-      @case ('picture') { <nw-avatar-form [current]="user().avatar" (saved)="saved()" (dismiss)="open.set('')" /> }
       @case ('password') {
         <nw-modal heading="Change password" action="Change password" [run]="savePassword" (done)="saved('Password changed.')" (dismiss)="open.set('')">
           <input type="hidden" name="username" [value]="user().username" autocomplete="username">
@@ -311,7 +312,17 @@ export class Settings {
 
   readonly toggleEnforcement = () =>
     this.api.send('PUT', '/api/ui/protection', { enforcement_enabled: !this.session().enforcement });
-  readonly saveProfile = (data: FormData) => this.api.send('PUT', '/api/ui/account/profile', values(data));
+  private readonly picture = viewChild(AvatarField);
+  readonly saveProfile = async (data: FormData) => {
+    const picture = await this.picture()!.cropped();
+    if (!picture && (data.get('picture') as File).size) throw new Error('This browser cannot open that picture. Choose a JPEG or PNG.');
+    const remove = data.has('remove_picture');
+    data.delete('picture');
+    data.delete('remove_picture');
+    await this.api.send('PUT', '/api/ui/account/profile', values(data));
+    if (picture) await this.api.send('PUT', '/api/ui/account/avatar', picture);
+    else if (remove) await this.api.send('DELETE', '/api/ui/account/avatar');
+  };
   readonly savePassword = async (data: FormData) => {
     if (data.get('new_password') !== data.get('again')) throw new Error('The new passwords do not match.');
     await this.api.send('PUT', '/api/ui/account/password', values(data));

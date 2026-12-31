@@ -16,4 +16,7 @@ COPY run.sh /run.sh
 RUN chmod +x /run.sh
 
 # run.sh ends in the image's own entrypoint, which drops root.
+# The same folder run.sh uses, so commands run with `docker exec` find the database.
+ENV NETWATCH_DATA_DIR=/share/netwatch
+
 ENTRYPOINT ["/run.sh"]
