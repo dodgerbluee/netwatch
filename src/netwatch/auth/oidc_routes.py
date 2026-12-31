@@ -219,7 +219,8 @@ async def _connect(
     if owner is not None and owner.id != user_id:
         return RedirectResponse("/settings/account?sso=used", status_code=303)
     user = await session.get(User, user_id)
-    if user is None or user.is_disabled:
+    # Connecting needs a password, also when it was started before that was so.
+    if user is None or user.is_disabled or not user.password_hash:
         return RedirectResponse("/settings/account?sso=failed", status_code=303)
     user.oidc_provider = provider.name
     user.oidc_issuer = identity.issuer

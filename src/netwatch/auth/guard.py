@@ -47,6 +47,10 @@ MAX_USERNAME = 64
 # Sign-in forms are small. Anyone can send them, so nothing larger is read.
 MAX_PUBLIC_BODY = 16 * 1024
 DEVICE_COOKIE = "netwatch_device"
+ASK_FOR_ONE = (
+    "This account has no password, so Netwatch cannot check that it is you. Ask an administrator "
+    "to set one under Admin > Users. On the server, netwatch reset-password NAME does the same."
+)
 
 
 def idle_limit(auth: AuthConfig) -> timedelta | None:
@@ -296,9 +300,9 @@ def client_address(request: Request) -> str:
 
 
 async def confirm_password(user: User, password: str) -> None:
-    """Ask again before changing how someone signs in. SSO-only accounts have none to give."""
+    """Ask again before changing how someone signs in, so a stolen session is not enough."""
     if not user.password_hash:
-        return
+        raise HTTPException(409, ASK_FOR_ONE)
     # Only someone signed in to this account gets here, so strangers cannot use these up.
     counted: Counted = [(by_device, f"signed in {user.id}", ATTEMPTS_PER_ADDRESS)]
     if not allow_attempt(counted):

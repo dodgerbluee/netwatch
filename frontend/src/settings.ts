@@ -205,12 +205,13 @@ export async function copy(value: string): Promise<void> {
           <nw-row heading="Profile" [detail]="[user().display_name, user().username, user().email].filter(isText).join(' · ')">
             <nw-avatar [name]="user().display_name || user().username" [url]="user().avatar" />
             <button type="button" aria-label="Edit profile" (click)="open.set('profile')">Edit</button></nw-row>
-          <nw-row heading="Password" [detail]="user().has_password ? user().is_admin ? 'Changing it signs out your other devices and cancels your unused invites.' : 'Changing it signs out your other devices.' : 'You sign in with single sign-on.'">
+          <nw-row heading="Password" [detail]="user().has_password ? user().is_admin ? 'Changing it signs out your other devices and cancels your unused invites.' : 'Changing it signs out your other devices.' : advice()">
             @if (user().has_password) { <button type="button" aria-label="Change password" (click)="open.set('password')">Change</button> }</nw-row>
           @if (user().sso || session().providers.length) {
             <nw-row heading="Single sign-on" [badge]="user().sso ? 'Connected' : ''" tone="good"
-              [detail]="user().sso ? (user().has_password ? providerName() : 'This is the only way into your account, so it cannot be disconnected.') : 'Sign in without a password.'">
-              @if (user().sso) { <button type="button" [disabled]="!user().has_password" (click)="open.set('disconnect')">Disconnect</button> }
+              [detail]="user().sso ? (user().has_password ? providerName() : 'This is the only way into your account, so it cannot be disconnected.') : user().has_password ? 'Sign in without a password.' : 'Connecting needs a password first.'">
+              @if (!user().has_password) {}
+              @else if (user().sso) { <button type="button" (click)="open.set('disconnect')">Disconnect</button> }
               @else { @for (provider of session().providers; track provider.name) {
                 <button type="button" (click)="connecting.set(provider); open.set('connect')">Connect {{ provider.display_name }}</button>
               } }
@@ -222,8 +223,8 @@ export async function copy(value: string): Promise<void> {
       }
       @case ('data') {
         <section class="panel section" aria-labelledby="data"><h2 id="data">Your data</h2>
-          <nw-row heading="Delete account" detail="Removes your profile, picture and sign-ins. Devices and policies stay.">
-            <button type="button" class="quiet destructive" (click)="open.set('delete')">Delete account</button></nw-row>
+          <nw-row heading="Delete account" [detail]="user().has_password ? 'Removes your profile, picture and sign-ins. Devices and policies stay.' : advice()">
+            @if (user().has_password) { <button type="button" class="quiet destructive" (click)="open.set('delete')">Delete account</button> }</nw-row>
         </section>
       }
     }
@@ -237,13 +238,18 @@ export async function copy(value: string): Promise<void> {
       @case ('profile') {
         <nw-modal heading="Edit profile" [run]="saveProfile" (done)="saved()" (dismiss)="open.set('')">
           <label>Name<input name="display_name" [value]="user().display_name" maxlength="128" autocomplete="name"></label>
-          <label>Username<input name="username" [value]="user().username" required minlength="2" maxlength="64" autocomplete="username" autocapitalize="none"></label>
-          <label>Email<input type="email" name="email" [value]="user().email" maxlength="255" autocomplete="email"></label>
+          @if (user().has_password) {
+            <label>Username<input name="username" [value]="user().username" required minlength="2" maxlength="64" autocomplete="username" autocapitalize="none"></label>
+            <label>Email<input type="email" name="email" [value]="user().email" maxlength="255" autocomplete="email"></label>
+          } @else {
+            <input type="hidden" name="username" [value]="user().username">
+            <input type="hidden" name="email" [value]="user().email">
+          }
           <nw-avatar-field [name]="user().display_name || user().username" [current]="user().avatar" />
           @if (user().has_password) {
             <label>Current password<input type="password" name="current_password" autocomplete="current-password" aria-describedby="current-hint"></label>
             <small id="current-hint">Needed only to change your username or email.</small>
-          }
+          } @else { <small>{{ advice() }}</small> }
         </nw-modal>
       }
       @case ('password') {
@@ -257,7 +263,7 @@ export async function copy(value: string): Promise<void> {
       }
       @case ('connect') {
         <nw-confirm [heading]="'Connect ' + connecting()!.display_name + '?'" description="You sign in there once, and then come back here." action="Connect" [danger]="false" [run]="connect" (dismiss)="open.set('')">
-          @if (user().has_password) { <label>Current password<input type="password" name="current_password" required autocomplete="current-password"></label> }
+          <label>Current password<input type="password" name="current_password" required autocomplete="current-password"></label>
         </nw-confirm>
       }
       @case ('disconnect') {
@@ -267,7 +273,7 @@ export async function copy(value: string): Promise<void> {
       }
       @case ('delete') {
         <nw-confirm heading="Delete your account?" description="This cannot be undone." action="Delete account" [run]="deleteAccount" (done)="leave()" (dismiss)="open.set('')">
-          @if (user().has_password) { <label>Current password<input type="password" name="current_password" required autocomplete="current-password"></label> }
+          <label>Current password<input type="password" name="current_password" required autocomplete="current-password"></label>
         </nw-confirm>
       }
     }`,
@@ -277,6 +283,10 @@ export class Settings {
   private readonly toasts = inject(Toasts);
   readonly session = computed(() => this.api.session()!);
   readonly user = computed(() => this.session().user);
+  /** For someone who only has single sign-on: nothing here could prove it is them. */
+  readonly advice = computed(() => 'You have no password, so you can change only your name and picture. For anything else, ask '
+    + (this.user().is_admin ? 'another' : 'an') + ' administrator to set one under Admin > Users. On the server, netwatch reset-password '
+    + this.user().username + ' does the same.');
   readonly open = signal('');
   readonly connecting = signal<{ name: string; display_name: string } | null>(null);
   readonly theme = theme;
