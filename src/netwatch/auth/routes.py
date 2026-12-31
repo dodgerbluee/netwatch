@@ -13,7 +13,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from netwatch.auth import guard
+from netwatch.auth import connect, guard
 from netwatch.auth.deps import safe_next
 from netwatch.auth.names import clean_username
 from netwatch.auth.oidc import registry as oidc_registry
@@ -45,8 +45,19 @@ SIGN_IN_ERRORS = {
     ),
     "sso_no_account": "There is no Netwatch account for you. Ask an administrator to add one.",
     "sso_not_connected": (
-        "An account with that name or email exists, but it is not connected to this sign-in. "
-        "If it has a password, sign in with that and connect in Settings, Account. If not, ask "
+        "An account with your email exists under another username. If it is yours, sign in with "
+        "its password and connect in Settings, Account. If not, ask an administrator."
+    ),
+    "sso_name_disabled": (
+        "An account with your username exists, but it is disabled. Ask an administrator."
+    ),
+    "sso_name_connected": (
+        "The account with your username is already connected to another single sign-on. Ask an "
+        "administrator. If it is yours, you can also sign in with its password and disconnect "
+        "that one in Settings, Account."
+    ),
+    "sso_name_no_password": (
+        "An account with your username exists, but it has no password to connect it with, so ask "
         "an administrator to set one. On the server, netwatch reset-password NAME does the same."
     ),
     "disabled": "That account is disabled. Ask an administrator.",
@@ -273,6 +284,62 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         set_session_cookie(response, request, token, settings, remember=remember)
         return response
 
+    @router.get(connect.CONNECT_PATH, response_class=HTMLResponse)
+    async def connect_page(request: Request) -> Response:
+        async with session_scope() as session:
+            found = await connect.waiting(session, request.cookies.get(connect.CONNECT_COOKIE, ""))
+        if found is None:
+            return connect_over("/login?error=sso_expired")
+        return page(request, "connect.html", username=found[1].username)
+
+    @router.post(connect.CONNECT_PATH, response_class=HTMLResponse)
+    async def connect_submit(request: Request, password: Annotated[str, Form()] = "") -> Response:
+        pending = request.cookies.get(connect.CONNECT_COOKIE, "")
+        async with session_scope() as session:
+            found = await connect.waiting(session, pending)
+        if found is None:
+            return connect_over("/login?error=sso_expired")
+        name, stored = found[1].username, found[1].password_hash
+
+        def again(error: str, status: int) -> Response:
+            return page(request, "connect.html", status, error=error, username=name)
+
+        if not password:
+            return again("Enter the password.", 400)
+        # The same counters as the sign-in form, so this is no second way to guess.
+        counted = guard.what_counts(request, settings, name, found[1])
+        if not guard.allow_attempt(counted):
+            log.warning("oidc.connect.limited", username=name)
+            return again("Too many attempts. Wait a minute and try again.", 429)
+        try:
+            right = await guard.check_password(counted, password, stored)
+            stronger = await in_turn(rehash, password) if right and needs_rehash(stored) else ""
+        except BusyError as exc:
+            return again(exc.detail, exc.status_code)
+        if not right:
+            log.warning("oidc.connect.failed", username=name)
+            return again("That password is not right.", 401)
+        guard.forget_attempt(counted)
+        async with session_scope() as session:
+            # Looks again, because the account may have changed while the password was checked.
+            done = await connect.finish(session, pending)
+            if done is None:
+                return connect_over("/login?error=sso_expired")
+            row, user = done
+            if stronger:
+                user.password_hash = stronger
+            token = await start_session(session, request, user, settings)
+        log.info("oidc.connected", provider=row.provider_name, username=name)
+        response = connect_over(row.next_url)
+        set_session_cookie(response, request, token, settings)
+        return response
+
+    @router.post(connect.CONNECT_PATH + "/cancel")
+    async def connect_cancel(request: Request) -> Response:
+        async with session_scope() as session:
+            await connect.drop(session, request.cookies.get(connect.CONNECT_COOKIE, ""))
+        return connect_over("/login")
+
     @router.post("/logout")
     async def logout(request: Request) -> RedirectResponse:
         token = request.cookies.get(settings.auth.cookie_name, "")
@@ -284,6 +351,12 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         return response
 
     return router
+
+
+def connect_over(destination: str) -> RedirectResponse:
+    response = RedirectResponse(destination, status_code=303)
+    response.delete_cookie(connect.CONNECT_COOKIE, path=connect.CONNECT_PATH)
+    return response
 
 
 def _open_invite(statement: Any, token: str) -> Any:
@@ -331,4 +404,27 @@ def set_session_cookie(
         secure=settings.auth.cookie_secure or https,
         samesite=settings.auth.cookie_samesite,  # type: ignore[arg-type]
         path="/",
+    )
+
+
+def set_private_cookie(
+    response: Response,
+    request: Request,
+    settings: Settings,
+    name: str,
+    value: str,
+    *,
+    path: str,
+    lasts: timedelta,
+) -> None:
+    """A short-lived secret for one part of the site. Lax, because providers redirect here."""
+    https = "https" in (request.url.scheme, request.headers.get("x-forwarded-proto", ""))
+    response.set_cookie(
+        name,
+        value,
+        max_age=int(lasts.total_seconds()),
+        httponly=True,
+        secure=settings.auth.cookie_secure or https,
+        samesite="lax",
+        path=path,
     )

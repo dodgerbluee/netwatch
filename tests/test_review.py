@@ -58,8 +58,8 @@ async def test_an_account_from_a_removed_provider_is_reported_and_not_matched_by
     await change("viewer", password_hash="", oidc_provider="old", oidc_subject="s-9")
     sso.username = "viewer"
     async with browser(app) as client:
-        assert await finish(client) == "/login?error=sso_not_connected"
-        page = (await client.get("/login?error=sso_not_connected")).text
+        assert await finish(client) == "/login?error=sso_name_no_password"
+        page = (await client.get("/login?error=sso_name_no_password")).text
         assert "ask an administrator" in page
         assert "reset-password" in page
         await login(client, "admin")

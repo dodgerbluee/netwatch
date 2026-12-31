@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from netwatch.db.models import Invite, OAuthState, Session, User
+from netwatch.db.models import Invite, OAuthState, PendingLink, Session, User
 from netwatch.logging import get_logger
 
 log = get_logger(__name__)
@@ -118,6 +118,7 @@ async def revoke_all_for_user(
 
     await session.execute(delete(Invite).where(Invite.created_by == user_id))
     await session.execute(delete(OAuthState).where(OAuthState.link_user_id == user_id))
+    await session.execute(delete(PendingLink).where(PendingLink.user_id == user_id))
 
     stmt = delete(Session).where(Session.user_id == user_id)
     if except_token:
