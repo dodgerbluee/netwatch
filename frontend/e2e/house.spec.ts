@@ -397,21 +397,50 @@ for (const width of [390, 1280]) test(`making an admin asks for your own passwor
   await page.getByRole('dialog', { name: `Delete ${name}?` }).getByRole('button', { name: 'Delete user' }).click();
   await expect(row).toHaveCount(0);
 
-  // A provider that makes admins asks too.
+  // Adding a provider always asks. Changing one asks only when it lets someone in.
   await page.goto('/admin/sign-in');
   await page.getByRole('button', { name: 'Add provider' }).click();
-  await dialog.getByLabel('Create accounts for new people').check();
-  await expect(mine).toHaveCount(0);
-  await dialog.getByLabel('Make those people admins').check();
   await expect(mine).toBeVisible();
   // On a small screen the form scrolls, and nothing ends up under the buttons.
   await page.setViewportSize({ width, height: 600 });
-  const hint = dialog.getByText('Making admins needs your own password.');
+  const hint = dialog.getByText('Changing how people sign in needs your own password.');
   await hint.scrollIntoViewIfNeeded();
   await expect(hint).toBeInViewport({ ratio: 1 });
   const buttons = await dialog.getByRole('button', { name: 'Cancel' }).boundingBox();
   expect((await hint.boundingBox())!.y + 13).toBeLessThan(buttons!.y);
   await shot('provider');
+  await page.setViewportSize({ width, height: 844 });
+  const label = 'Invented ' + width;
+  await dialog.getByLabel('Name on the button').fill(label);
+  await dialog.getByLabel('Issuer address').fill('https://id.example.com');
+  await dialog.getByLabel('Client ID').fill('netwatch');
+  await dialog.getByLabel('Client secret').fill('invented-secret');
+  await mine.fill('wrong');
+  await dialog.getByRole('button', { name: 'Add provider' }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('Your current password is not right.');
+  await mine.fill(PASSWORD);
+  await dialog.getByRole('button', { name: 'Add provider' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: 'Edit ' + label }).click();
+  await dialog.getByLabel('Name on the button').fill(label + ' again');
+  await dialog.getByLabel('Show on the sign-in page').uncheck();
+  await expect(mine).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: `Edit ${label} again` }).click();
+  await dialog.getByLabel('Show on the sign-in page').check();
+  await mine.fill(PASSWORD);
+  await shot('provider-edit');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: `Remove ${label} again` }).click();
+  await dialog.getByRole('button', { name: 'Remove' }).click();
+  await expect(page.getByText('No providers yet.')).toBeVisible();
+
+  await page.goto('/admin/backups');
+  await page.getByRole('button', { name: 'Import database' }).click();
+  await expect(mine).toBeVisible();
+  await shot('import');
 });
 
 test('an admin without a password is told who can set one', async ({ page }, testInfo) => {

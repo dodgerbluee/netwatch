@@ -218,9 +218,10 @@ async def test_a_bad_snapshot_changes_nothing(app, tmp_path):
         conn.execute("CREATE TABLE unrelated (id)")
     async with browser(app) as client:
         await login(client, "admin")
+        form = {"confirm": "REPLACE", "current_password": PASSWORD}
         for content in (b"nonsense", other.read_bytes(), b"SQLite format 3\x00" + b"x" * 200):
             files = {"snapshot": ("x.db", content)}
-            response = await client.post("/import", data={"confirm": "REPLACE"}, files=files)
+            response = await client.post("/import", data=form, files=files)
             assert response.status_code == 400
         assert (await client.get("/api/ui/session")).json()["user"]["username"] == "admin"
 

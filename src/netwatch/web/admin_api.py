@@ -217,8 +217,7 @@ def build_router(settings: Settings) -> APIRouter:
         if not body.client_secret:
             raise HTTPException(400, "Enter the client secret.")
         values = _provider_values(body)
-        if _makes_admins(body):
-            await confirm_password(request, body.current_password)
+        await confirm_password(request, body.current_password)
         async with session_scope() as session:
             taken = set((await session.scalars(select(OAuthProvider.name))).all())
             slug = re.sub(r"[^a-z0-9]+", "-", body.display_name.lower()).strip("-")[:56] or "sso"
@@ -242,12 +241,12 @@ def build_router(settings: Settings) -> APIRouter:
     ) -> dict[str, bool]:
         values = _provider_values(body)
         async with session_scope() as session:
-            confirmed = _starts_making_admins(body, await _provider(session, provider_id))
+            confirmed = _needs_proof(body, await _provider(session, provider_id))
         if confirmed:
             await confirm_password(request, body.current_password)
         async with session_scope() as session:
             row = await _provider(session, provider_id)
-            if _starts_making_admins(body, row) and not confirmed:
+            if _needs_proof(body, row) and not confirmed:
                 raise HTTPException(409, "Someone else just changed this provider. Try again.")
             moved = _moved(body, row)
             if moved and not body.client_secret:
@@ -388,13 +387,18 @@ def _moved(body: ProviderForm, row: OAuthProvider) -> bool:
     return row.issuer_url.rstrip("/") != body.issuer_url.strip().rstrip("/")
 
 
-def _makes_admins(provider: ProviderForm | OAuthProvider) -> bool:
-    """Whoever controls such a service can make an account that is an admin."""
-    return provider.enabled and provider.auto_register and provider.default_admin
-
-
-def _starts_making_admins(body: ProviderForm, row: OAuthProvider) -> bool:
-    return _makes_admins(body) and (not _makes_admins(row) or _moved(body, row))
+def _needs_proof(body: ProviderForm, row: OAuthProvider) -> bool:
+    """Whoever controls such a service can sign in as the people connected to it. A new name,
+    other scopes or turning it off give nobody anything.
+    """
+    return (
+        _moved(body, row)
+        or body.client_id.strip() != row.client_id
+        or bool(body.client_secret)
+        or (body.enabled and not row.enabled)
+        or body.default_admin != row.default_admin
+        or (body.default_admin and body.auto_register != row.auto_register)
+    )
 
 
 def _unreadable(settings: Settings, row: OAuthProvider) -> bool:

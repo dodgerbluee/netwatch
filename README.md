@@ -130,8 +130,9 @@ expires after 7 days. It also stops working when the person who made it is no lo
 administrator or gets a new password.
 
 Netwatch asks for your own current password before you add an administrator, make someone one,
-invite one, set a new password for someone else, or let a single sign-on provider make
-administrators. API clients send it as `current_password`. An administrator without a password
+invite one, set a new password for someone else, or import a database. It also asks before you add
+a single sign-on provider, turn one on, or change its address, client ID, secret or who it makes an
+administrator. API clients send it as `current_password`. An administrator without a password
 cannot do these.
 
 Only administrators can add, change, or delete policies. Anyone who is
