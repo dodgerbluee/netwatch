@@ -127,7 +127,9 @@ def build_router(settings: Settings) -> APIRouter:
     @router.put("/account/profile")
     async def save_profile(body: Profile, request: Request) -> dict[str, bool]:
         user = current_user(request)
-        username, email = new_username(body.username, user.username), clean_email(body.email)
+        username = new_username(body.username, user.username)
+        # An address from single sign-on may look odd. It can stay, so the name can still change.
+        email = user.email if body.email.strip() == user.email else clean_email(body.email)
         if (username, email) != (user.username, user.email):
             await confirm_password(user, body.current_password)
         async with session_scope() as session:
@@ -142,10 +144,6 @@ def build_router(settings: Settings) -> APIRouter:
     @router.put("/account/password")
     async def save_password(body: PasswordChange, request: Request) -> dict[str, bool]:
         user = current_user(request)
-        if not user.password_hash:
-            raise HTTPException(
-                400, "You sign in with single sign-on. Change your password at that service."
-            )
         await confirm_password(user, body.current_password)
         new_hash = await checked_hash(body.new_password)
         async with session_scope() as session:
@@ -214,8 +212,6 @@ def build_router(settings: Settings) -> APIRouter:
     @router.delete("/account/sso")
     async def disconnect(body: Confirmation, request: Request) -> dict[str, bool]:
         user = current_user(request)
-        if not user.password_hash:
-            raise HTTPException(409, "Single sign-on is the only way into this account.")
         await confirm_password(user, body.current_password)
         async with session_scope() as session:
             forget_sso(await load_user(session, user.id))

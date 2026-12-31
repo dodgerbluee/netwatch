@@ -169,6 +169,38 @@ test('an invite link lets one person join', async ({ page, browser }) => {
   await expect(page.getByRole('button', { name: 'Cancel invite Casey' })).toHaveCount(0);
 });
 
+for (const width of [390, 1280]) test(`without a password Settings gives advice, not forms, at ${width}px`, async ({ page }, testInfo) => {
+  await page.setViewportSize({ width, height: 844 });
+  await page.route('**/api/ui/session', async route => {
+    const response = await route.fetch();
+    const session = await response.json();
+    await route.fulfill({ response, json: { ...session, user: { ...session.user, has_password: false, sso: 'home' } } });
+  });
+  await signIn(page, '/settings/account', 'viewer');
+  const advice = page.getByText('ask an administrator to set one under Admin > Users');
+  await expect(advice).toBeVisible();
+  await expect(page.getByRole('button', { name: /password|connect/i })).toHaveCount(0);
+  expect(await layoutProblems(page)).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath('account.png') });
+
+  await page.getByRole('button', { name: 'Edit profile' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByLabel('Username')).toHaveCount(0);
+  await expect(dialog.getByLabel('Email')).toHaveCount(0);
+  await expect(dialog.getByText('netwatch reset-password viewer')).toBeVisible();
+  expect(await layoutProblems(page)).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath('profile.png') });
+  await dialog.getByLabel('Name', { exact: true }).fill('Jamie');
+  await dialog.getByRole('button', { name: 'Save' }).click();
+  await expect(page.getByText('Saved.')).toBeVisible();
+
+  await page.goto('/settings/data');
+  await expect(advice).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Delete account' })).toHaveCount(0);
+  expect(await layoutProblems(page)).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath('data.png') });
+});
+
 test('Admin shows who cannot sign in and deletes old copies', async ({ page }) => {
   await signIn(page, '/admin/users');
   const row = page.getByRole('button', { name: 'Edit sam' });

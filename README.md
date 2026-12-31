@@ -139,6 +139,11 @@ Set a password for each one there. If no administrator can sign in, do it from t
 docker exec -it netwatch netwatch reset-password NAME
 ```
 
+Someone who only has single sign-on can change their name and picture, and nothing else about their
+account, because there is no password to confirm it with. An administrator can set one in **Admin →
+Users**. An administrator without a password asks another one, or uses the command above. Single
+sign-on keeps working either way.
+
 ## Policy engine
 
 Each SSID has a policy row defining:

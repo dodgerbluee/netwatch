@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
 import shutil
@@ -25,10 +26,12 @@ from netwatch.auth.bootstrap import KeyLostError
 from netwatch.auth.guard import Limiter, by_account
 from netwatch.auth.names import clean_username
 from netwatch.auth.oidc import registry
+from netwatch.auth.oidc.providers import BaseOIDCProvider
 from netwatch.auth.passwords import AT_ONCE, WAITING, in_turn
+from netwatch.cli import reset_password
 from netwatch.config import BootSettings, Settings
 from netwatch.db import migrate
-from netwatch.db.models import Invite, OAuthProvider, User
+from netwatch.db.models import Invite, OAuthProvider, OAuthState, User
 from netwatch.db.session import dispose_engine, init_db, session_scope
 from netwatch.web.app import create_app
 from tests.test_accounts import NEW_PASSWORD, UNIFI, finish, person, sso
@@ -738,3 +741,87 @@ async def test_odd_files_among_the_copies_are_skipped(app, tmp_path):
         migrate.back_up(app.state.settings.db_path, 1)
     assert (folder / "netwatch-schema0-d.db").is_dir()
     assert len(migrate.stored_copies(app.state.settings.db_path)) == migrate.BACKUPS_KEPT
+
+
+# ----- accounts that only have single sign-on --------------------------------------------------
+
+
+async def test_a_stolen_session_without_a_password_proves_nothing(app, sso, monkeypatch):
+    me = {"password_hash": "", "oidc_provider": "home", "oidc_subject": "s-1", "email": "odd"}
+    await change("viewer", **me)  # No issuer yet, as after an upgrade.
+    async with browser(app) as client:
+        assert await finish(client) == "/"  # Signing in still works, the first time included.
+        assert await finish(client) == "/"
+        contacted = []
+        begin = BaseOIDCProvider.begin_authorization
+
+        async def watched(self, **kwargs):
+            contacted.append(self.name)
+            return await begin(self, **kwargs)
+
+        monkeypatch.setattr(BaseOIDCProvider, "begin_authorization", watched)
+        url = "/api/ui/account"
+        same = {"username": "viewer", "email": "odd"}
+        for guess in ({}, {"current_password": ""}, {"current_password": "x"}):
+            for refused in (
+                client.post(url + "/sso/home", json=guess),
+                client.request("DELETE", url + "/sso", json=guess),
+                client.request("DELETE", url, json=guess),
+                client.put(url + "/profile", json=same | {"username": "mine"} | guess),
+                client.put(url + "/profile", json=same | {"email": "me@example.com"} | guess),
+                client.put(
+                    url + "/password",
+                    json={"current_password": "", "new_password": NEW_PASSWORD} | guess,
+                ),
+            ):
+                response = await refused
+                assert response.status_code == 409
+                assert "Admin > Users" in response.json()["detail"]
+        assert contacted == []
+
+        # A connection that was already under way cannot finish either.
+        async with session_scope() as session:
+            session.add(
+                OAuthState(
+                    state="st",
+                    provider_name="home",
+                    code_verifier="v",
+                    nonce="n",
+                    redirect_uri="r",
+                    next_url="/",
+                    link_user_id=await user_id("viewer"),
+                )
+            )
+        sso.subject = "thief"
+        client.cookies.set("netwatch_sso", "st", path="/auth/oidc")
+        done = await client.get("/auth/oidc/callback?code=c&state=st")
+        assert done.headers["location"] == "/settings/account?sso=failed"
+        # Name and picture need no proof.
+        named = await client.put(url + "/profile", json=same | {"display_name": "Jamie"})
+        assert named.is_success
+        assert (await client.put(url + "/avatar", content=b"\x89PNG")).is_success
+    now = await person("viewer")
+    assert (now.username, now.email, now.display_name) == ("viewer", "odd", "Jamie")
+    assert (now.oidc_subject, now.password_hash) == ("s-1", "")
+
+
+@pytest.mark.parametrize("way", ["another admin", "reset-password"])
+async def test_an_admin_without_a_password_can_get_one(app, sso, monkeypatch, way):
+    await change("viewer", is_admin=True)
+    me = {"password_hash": "", "oidc_provider": "home", "oidc_subject": "s-1"}
+    await change("admin", **me)
+    if way == "another admin":
+        async with browser(app) as other:
+            await login(other, "viewer")
+            where = f"/api/ui/admin/users/{await user_id('admin')}"
+            body = {"username": "admin", "is_admin": True, "password": NEW_PASSWORD}
+            assert (await other.put(where, json=body)).is_success
+    else:
+        monkeypatch.setattr("sys.stdin", io.StringIO(NEW_PASSWORD + "\n"))
+        assert reset_password(app.state.settings, "admin") == 0
+    async with browser(app) as client:
+        assert await finish(client) == "/"  # Single sign-on stays connected.
+        body = {"current_password": NEW_PASSWORD}
+        assert (await client.request("DELETE", "/api/ui/account/sso", json=body)).is_success
+        assert (await client.post("/api/ui/account/sso/home", json=body)).is_success
+    assert (await person("admin")).is_admin
