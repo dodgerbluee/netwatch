@@ -23,6 +23,8 @@ RUN apt-get update \
 
 COPY pyproject.toml README.md ./
 COPY src ./src
+ARG VERSION=0.0.0-dev
+RUN sed -i "s/^__version__ = .*/__version__ = \"$VERSION\"/" src/netwatch/__init__.py
 COPY --from=frontend /build/src/netwatch/web/static/frontend ./src/netwatch/web/static/frontend
 
 RUN pip install --upgrade pip build \
