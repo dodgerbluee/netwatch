@@ -345,6 +345,31 @@ class OAuthState(Base):
     )
 
 
+class PendingLink(Base):
+    """Someone a provider vouched for, whose name is taken here. They may connect to that
+    account with its password. Works once, for 10 minutes.
+
+    A new table needs no numbered upgrade step, so an older image can still open the database.
+    """
+
+    __tablename__ = "pending_links"
+
+    # SHA-256 of the token in the browser's cookie.
+    token: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    # A hash of the stored password hash, to notice that the password changed.
+    password_mark: Mapped[str] = mapped_column(String(64))
+    provider_name: Mapped[str] = mapped_column(String(64))
+    issuer: Mapped[str] = mapped_column(String(512))
+    subject: Mapped[str] = mapped_column(String(255))
+    next_url: Mapped[str] = mapped_column(String(512), default="/")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, index=True
+    )
+
+
 __table_args__ = (UniqueConstraint("ssid", name="uq_policies_ssid"),)
 
 

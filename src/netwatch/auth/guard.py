@@ -37,6 +37,8 @@ PUBLIC_PATHS = {
     "/auth/oidc/providers",
     "/auth/oidc/login",
     "/auth/oidc/callback",
+    "/auth/oidc/connect",
+    "/auth/oidc/connect/cancel",
     "/api/debug",
 }
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}

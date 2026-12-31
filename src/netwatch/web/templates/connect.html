@@ -1,0 +1,13 @@
+{% extends "_auth.html" %}
+{% block title %}Connect your account{% endblock %}
+{% block heading %}Connect your account{% endblock %}
+{% block intro %}<p>An account named <strong>{{ username }}</strong> already exists. Enter its password to connect it.</p>{% endblock %}
+{% block form %}
+<form method="post" action="/auth/oidc/connect">
+  <input type="text" name="username" value="{{ username }}" autocomplete="username" readonly hidden>
+  <label>Password<input type="password" name="password" required autocomplete="current-password" autofocus></label>
+  <button class="primary">Connect and sign in</button>
+  <button formaction="/auth/oidc/connect/cancel" formnovalidate>Cancel</button>
+</form>
+<p>Not your account? Cancel, and ask an administrator to add you under another username.</p>
+{% endblock %}

@@ -265,9 +265,10 @@ async def finish(client):
 
 async def test_a_matching_name_or_email_never_takes_over_an_account(app, sso):
     async with session_scope() as session:
-        (await session.scalar(select(User).where(User.username == "admin"))).email = "a@example.com"
+        (await session.scalar(select(User).where(User.username == "admin"))).email = "A@example.com"
     async with browser(app) as client:
-        assert await finish(client) == "/login?error=sso_not_connected"
+        assert await finish(client) == "/auth/oidc/connect"
+        assert (await client.get("/api/ui/session")).status_code != 200
         sso.username, sso.email = "someone-else", "a@example.com"
         assert await finish(client) == "/login?error=sso_not_connected"
     assert (await person("admin")).oidc_subject == ""
@@ -286,7 +287,7 @@ async def test_connect_then_sign_in_then_disconnect(app, sso):
         assert (await client.get("/api/ui/session")).json()["user"]["username"] == "admin"
         # Someone else at the same service is not this person.
         sso.issuer = "https://other.example.com"
-        assert await finish(client) == "/login?error=sso_not_connected"
+        assert await finish(client) == "/login?error=sso_name_connected"
         assert (await client.request("DELETE", url, json=body)).is_success
     assert (await person("admin")).oidc_subject == ""
 

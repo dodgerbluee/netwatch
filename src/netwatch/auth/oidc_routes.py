@@ -6,6 +6,7 @@
 
 An account belongs to a person at the provider by issuer and subject. A matching
 email or username never connects them, because a provider may let anyone choose those.
+With a matching username they can prove it with the password, see `connect`.
 """
 
 from __future__ import annotations
@@ -15,14 +16,15 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
-from sqlalchemy import delete, or_, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from netwatch.auth import connect
 from netwatch.auth.deps import safe_next
 from netwatch.auth.names import clean_username
 from netwatch.auth.oidc import registry as oidc_registry
 from netwatch.auth.oidc.providers import BaseOIDCProvider, OIDCIdentity
-from netwatch.auth.routes import set_session_cookie, start_session
+from netwatch.auth.routes import set_private_cookie, set_session_cookie, start_session
 from netwatch.config import Settings
 from netwatch.db.models import OAuthState, User, UserSource
 from netwatch.db.session import session_scope
@@ -78,15 +80,8 @@ async def begin(
 
 def set_state_cookie(response: Response, request: Request, settings: Settings, state: str) -> None:
     """Tie the attempt to this browser, so nobody can finish it in someone else's."""
-    https = "https" in (request.url.scheme, request.headers.get("x-forwarded-proto", ""))
-    response.set_cookie(
-        STATE_COOKIE,
-        state,
-        max_age=int(OIDC_STATE_TTL.total_seconds()),
-        httponly=True,
-        secure=settings.auth.cookie_secure or https,
-        samesite="lax",
-        path="/auth/oidc",
+    set_private_cookie(
+        response, request, settings, STATE_COOKIE, state, path="/auth/oidc", lasts=OIDC_STATE_TTL
     )
 
 
@@ -146,11 +141,19 @@ def build_router(*, settings: Settings) -> APIRouter:
             log.warning("oidc.callback.failed", provider=provider.name, error=repr(exc))
             return fail("sso_failed")
 
+        next_url = attempt.next_url or "/"
         await oidc_registry.learn_issuer(provider.name, identity.issuer)
         async with session_scope() as session:
-            user = await _find(session, provider, identity)
+            user = await connect.owner_of(session, provider.name, identity.issuer, identity.subject)
             if link_user_id is not None:
                 return await _connect(session, link_user_id, user, provider, identity)
+            if user is None and (same := await connect.account_named(session, identity.username)):
+                if reason := connect.why_not(same):
+                    log.warning("oidc.connect.impossible", username=same.username, reason=reason)
+                    return fail(reason)
+                pending = await connect.hold(session, provider.name, identity, same, next_url)
+                log.info("oidc.connect.asked", provider=provider.name, username=same.username)
+                return _ask_for_password(request, settings, pending)
             if user is None:
                 user, reason = await _join(session, provider, identity)
                 if user is None:
@@ -162,7 +165,7 @@ def build_router(*, settings: Settings) -> APIRouter:
                 user.email = identity.email
             token = await start_session(session, request, user, settings)
             log.info("oidc.login.ok", provider=provider.name, username=user.username)
-        response = RedirectResponse(attempt.next_url or "/", status_code=303)
+        response = RedirectResponse(next_url, status_code=303)
         response.delete_cookie(STATE_COOKIE, path="/auth/oidc")
         set_session_cookie(response, request, token, settings)
         return response
@@ -172,6 +175,21 @@ def build_router(*, settings: Settings) -> APIRouter:
 
 def _back_to_login(reason: str) -> RedirectResponse:
     return RedirectResponse("/login?error=" + reason, status_code=303)
+
+
+def _ask_for_password(request: Request, settings: Settings, token: str) -> RedirectResponse:
+    response = RedirectResponse(connect.CONNECT_PATH, status_code=303)
+    response.delete_cookie(STATE_COOKIE, path="/auth/oidc")
+    set_private_cookie(
+        response,
+        request,
+        settings,
+        connect.CONNECT_COOKIE,
+        token,
+        path=connect.CONNECT_PATH,
+        lasts=connect.CONNECT_TTL,
+    )
+    return response
 
 
 async def _take_attempt(request: Request, state: str | None) -> OAuthState | None:
@@ -187,26 +205,6 @@ async def _take_attempt(request: Request, state: str | None) -> OAuthState | Non
         await session.delete(row)
     created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=UTC)
     return row if _now() - created <= OIDC_STATE_TTL else None
-
-
-async def _find(
-    session: AsyncSession, provider: BaseOIDCProvider, identity: OIDCIdentity
-) -> User | None:
-    user: User | None = await session.scalar(
-        select(User).where(
-            User.oidc_subject == identity.subject, User.oidc_issuer == identity.issuer
-        )
-    )
-    if user is None:
-        # Connected before issuers were recorded, or the provider has moved since.
-        user = await session.scalar(
-            select(User).where(
-                User.oidc_subject == identity.subject,
-                User.oidc_issuer == "",
-                User.oidc_provider == provider.name,
-            )
-        )
-    return user
 
 
 async def _connect(
@@ -232,11 +230,9 @@ async def _connect(
 async def _join(
     session: AsyncSession, provider: BaseOIDCProvider, identity: OIDCIdentity
 ) -> tuple[User | None, str]:
-    same_person = [User.username == identity.username]
-    if identity.email:
-        same_person.append(User.email == identity.email)
-    if await session.scalar(select(User.id).where(or_(*same_person)).limit(1)) is not None:
-        log.warning("oidc.join.name_taken", username=identity.username)
+    same_email = select(User.id).where(func.lower(User.email) == identity.email).limit(1)
+    if identity.email and await session.scalar(same_email) is not None:
+        log.warning("oidc.join.email_taken", username=identity.username)
         return None, "sso_not_connected"
     if not provider.auto_register:
         return None, "sso_no_account"
@@ -277,4 +273,4 @@ async def purge_expired_states() -> int:
     cutoff = _now() - OIDC_STATE_TTL
     async with session_scope() as session:
         result = await session.execute(delete(OAuthState).where(OAuthState.created_at < cutoff))
-        return int(result.rowcount or 0)  # type: ignore[attr-defined]
+        return int(result.rowcount or 0) + await connect.purge(session)  # type: ignore[attr-defined]

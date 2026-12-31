@@ -125,6 +125,11 @@ Behind an HTTPS proxy, set the address people use in **Admin → Sign-in → Ses
 the HTTPS option there. Single sign-on providers are on the same page. People connect their own
 account in **Settings → Account**; a matching name or email never connects one by itself.
 
+When someone uses single sign-on for the first time and their username already exists, Netwatch asks
+for that account's password once and connects the two. After that, single sign-on is enough. An
+account that is disabled, has no password, or is connected to another sign-in needs an
+administrator first.
+
 To add someone, use **Admin → Users → Add user**, or **Invite** for a link that works once and
 expires after 7 days. It also stops working when the person who made it is no longer an
 administrator or gets a new password.
