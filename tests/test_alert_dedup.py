@@ -103,7 +103,7 @@ async def test_status_change_rearms_alerting(db, make_event):
     await _seed_device(event)
     engine = PolicyEngine(Settings())
 
-    await engine.evaluate(event=event, device_created=True)  # alerts
+    await engine.evaluate(event=event, device_created=True)   # alerts
     await engine.evaluate(event=event, device_created=False)  # suppressed
 
     # Operator flags the device -> cooldown re-arms -> next sighting alerts.

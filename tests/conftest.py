@@ -6,7 +6,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from netwatch.db.models import Device, DeviceKind, DeviceStatus, Policy, SightingEvent
+from netwatch.db.models import Device, DeviceKind, DeviceStatus, Policy
+from netwatch.db.models import SightingEvent
 from netwatch.unifi.events import NetworkEvent
 
 

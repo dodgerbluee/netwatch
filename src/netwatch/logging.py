@@ -16,6 +16,7 @@ from typing import Any
 
 import structlog
 
+
 _configured = False
 
 # Newest messages for Admin -> Logs. A restart empties it.
@@ -72,7 +73,7 @@ def configure_logging(level: str = "INFO") -> None:
     Guarded to run only once even if called multiple times.
     """
 
-    global _configured
+    global _configured  # noqa: PLW0603
     if _configured:
         return
     _configured = True
@@ -132,5 +133,4 @@ def configure_logging(level: str = "INFO") -> None:
 
 
 def get_logger(name: str | None = None) -> structlog.stdlib.BoundLogger:
-    logger: structlog.stdlib.BoundLogger = structlog.get_logger(name)
-    return logger
+    return structlog.get_logger(name)

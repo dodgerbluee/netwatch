@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from netwatch.db.models import DeviceKind, DeviceStatus
 from netwatch.policy.rules import NOTIFY_VERDICTS, Verdict, decide
 
@@ -130,7 +132,9 @@ def test_kid_owner_blocked_on_trusted(make_event, make_device, make_policy):
     assert decision.verdict == Verdict.NOTIFY_WRONG_SSID
 
 
-def test_blocked_device_reassociation_is_reblock_not_alert(make_event, make_device, make_policy):
+def test_blocked_device_reassociation_is_reblock_not_alert(
+    make_event, make_device, make_policy
+):
     """A blocked device retrying association must re-enforce the block,
     not masquerade as a fresh unknown-device notification."""
 

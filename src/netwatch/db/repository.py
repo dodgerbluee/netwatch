@@ -27,6 +27,7 @@ from netwatch.db.models import (
 from netwatch.mac import normalize_mac
 from netwatch.policy import cooldown
 
+
 # ---------------------------------------------------------------------------
 # Devices
 # ---------------------------------------------------------------------------
@@ -264,7 +265,7 @@ async def list_actions_with_names(
     *,
     since: timedelta | None = None,
     limit: int = 5000,
-) -> list[dict[str, Any]]:
+) -> list[dict]:
     """Return recent actions joined with device name for the MQTT history page."""
     stmt = (
         select(
