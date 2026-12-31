@@ -10,6 +10,7 @@ on an existing provider invalidates its discovery entry.
 from __future__ import annotations
 
 import asyncio
+from urllib.parse import urlsplit
 
 from sqlalchemy import select
 
@@ -42,10 +43,8 @@ async def reload(box: SecretBox) -> None:
             try:
                 row.client_secret = box.open(row.client_secret)
                 new[row.name] = build_provider(row)
-            except Exception as exc:  # noqa: BLE001
-                log.warning(
-                    "oidc.provider.invalid", name=row.name, error=repr(exc)
-                )
+            except Exception as exc:
+                log.warning("oidc.provider.invalid", name=row.name, error=repr(exc))
 
         # Invalidate discovery cache for any issuer that disappeared or changed.
         old_issuers = {p.issuer_url for p in _providers.values()}
@@ -60,6 +59,25 @@ async def reload(box: SecretBox) -> None:
 
 def get(name: str) -> BaseOIDCProvider | None:
     return _providers.get(name)
+
+
+def recognises(*, name: str, issuer: str, subject: str, without: str = "") -> bool:
+    """Whether a usable provider can vouch for this account, as the callback matches it.
+
+    The issuer a provider reports may differ a little from the address an admin typed, so
+    for the provider the account was connected to, the same host is enough.
+    """
+
+    def matches(provider: BaseOIDCProvider) -> bool:
+        address = provider.issuer_url.rstrip("/")
+        if issuer and address == issuer:
+            return True
+        same_host = urlsplit(address).netloc == urlsplit(issuer).netloc
+        return provider.name == name and (not issuer or same_host)
+
+    return bool(subject) and any(
+        matches(provider) for provider in _providers.values() if provider.name != without
+    )
 
 
 def list_public() -> list[dict[str, str]]:

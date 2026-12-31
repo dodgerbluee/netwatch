@@ -224,7 +224,7 @@
                 <button class="button" type="button" (click)="load()" [disabled]="loading()">
                   <span class="icon refresh" aria-hidden="true"></span>{{ loading() ? 'Refreshing…' : 'Refresh' }}
                 </button>
-                <a class="button" href="/policies">Manage policies</a>
+                <a class="button" href="/policies">{{ isAdmin() ? 'Manage policies' : 'View policies' }}</a>
               </div></div>
             @if (notice()) { <div class="feedback panel" role="status">{{ notice() }}</div> }
             @if (mutationError()) {
@@ -285,16 +285,17 @@
 
           @case ('/policies') {
             <div class="page-heading"><div><h1>Policies</h1><p>Manage who and what can connect to each Wi-Fi network.</p></div>
-              <button type="button" class="primary" (click)="policyForm.set('new')">Add policy</button></div>
+              @if (isAdmin() && inventory()?.policies?.length) { <button type="button" class="primary" (click)="policyForm.set('new')">Add policy</button> }</div>
             @if (inventory()?.policies?.length) {
               <section class="panel section" aria-label="Network policies">
                 @for (policy of inventory()!.policies; track policy.id) {
                   <nw-row [heading]="policy.internal_name || policy.ssid" [badge]="policy.auto_block_unknown ? 'Blocks unknown' : 'Allows unknown'"
                     [detail]="policySummary(policy)">
-                    <button type="button" [attr.aria-label]="'Edit ' + (policy.internal_name || policy.ssid)" (click)="policyForm.set(policy)">Edit</button></nw-row>
+                    @if (isAdmin()) { <button type="button" [attr.aria-label]="'Edit ' + (policy.internal_name || policy.ssid)" (click)="policyForm.set(policy)">Edit</button> }</nw-row>
                 }
               </section>
-            } @else { <section class="empty panel"><h2>No policies yet</h2><p>A policy says who and what may use one of your Wi-Fi networks.</p></section> }
+            } @else { <section class="empty panel"><h2>No policies yet</h2><p>A policy says who and what may use one of your Wi-Fi networks.{{ isAdmin() ? '' : ' An administrator can add one.' }}</p>
+              @if (isAdmin()) { <button type="button" class="primary" (click)="policyForm.set('new')">Add policy</button> }</section> }
           }
 
           @case ('/history') {

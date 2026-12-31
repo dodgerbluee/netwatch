@@ -60,22 +60,32 @@ def _web_address(value: str) -> str:
     return address
 
 
-def _secret(given: str, saved: str, *, moved: bool, what: str) -> str:
+def _secret(given: str, saved: str, *, moved: bool, lost: bool, what: str) -> str:
     """A blank field keeps the saved secret, but never sends it to a new address."""
     if given:
         return given
     if saved and moved:
         raise HTTPException(400, f"The address changed, so enter the {what} again.")
+    if lost:
+        # Saving a blank here would quietly replace the secret with nothing.
+        raise HTTPException(400, f"The saved {what} cannot be read. Enter it again.")
     return saved
 
 
 def _unifi(settings: Settings, form: UniFiForm) -> UniFiConfig:
     host, saved = _web_address(form.host), settings.unifi
+    lost = "unifi" in settings.unreadable
     config = UniFiConfig(
         host=host,
         site=form.site.strip() or "default",
         username=form.username.strip(),
-        password=_secret(form.password, saved.password, moved=host != saved.host, what="password"),
+        password=_secret(
+            form.password,
+            saved.password,
+            moved=host != saved.host,
+            lost=lost,
+            what="password",
+        ),
         verify_tls=form.verify_tls,
         bootstrap_grace_seconds=form.bootstrap_grace_seconds,
     )
@@ -89,12 +99,19 @@ def _mqtt(settings: Settings, form: MQTTForm) -> MQTTConfig:
     if not host:
         raise HTTPException(400, "Enter the address of the broker.")
     moved = (host, form.port) != (saved.host, saved.port)
+    lost = "mqtt" in settings.unreadable
     return MQTTConfig(
         host=host,
         port=form.port,
         username=username,
         # A broker without a username has no password either.
-        password=_secret(form.password, saved.password, moved=moved, what="password")
+        password=_secret(
+            form.password,
+            saved.password,
+            moved=moved,
+            lost=lost,
+            what="password",
+        )
         if username
         else "",
         discovery_prefix=form.discovery_prefix.strip() or "homeassistant",
@@ -106,10 +123,13 @@ def _mqtt(settings: Settings, form: MQTTForm) -> MQTTConfig:
 def _opnsense(settings: Settings, form: OPNsenseForm) -> OPNsenseConfig:
     host, saved = _web_address(form.host), settings.opnsense
     moved = host != saved.host.rstrip("/")
+    lost = "opnsense" in settings.unreadable
     config = OPNsenseConfig(
         host=host,
-        api_key=_secret(form.api_key.strip(), saved.api_key, moved=moved, what="key"),
-        api_secret=_secret(form.api_secret, saved.api_secret, moved=moved, what="secret"),
+        api_key=_secret(form.api_key.strip(), saved.api_key, moved=moved, lost=lost, what="key"),
+        api_secret=_secret(
+            form.api_secret, saved.api_secret, moved=moved, lost=lost, what="secret"
+        ),
         verify_tls=form.verify_tls,
         poll_interval_seconds=form.poll_interval_seconds,
     )
@@ -192,7 +212,9 @@ def build_router(settings: Settings) -> APIRouter:
     @router.get("/integrations")
     async def integrations() -> dict[str, Any]:
         return {name: _describe(settings, name) for name in SERVICES} | {
-            "api": {"state": "on" if settings.api_key else "off"}
+            "api": {"state": "error", "error": "The saved key cannot be read. Replace it."}
+            if "general" in settings.unreadable
+            else {"state": "on" if settings.api_key else "off", "error": ""}
         }
 
     @router.put("/integrations/{name}")

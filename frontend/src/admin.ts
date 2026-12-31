@@ -14,6 +14,7 @@ interface Person {
   is_disabled: boolean;
   last_login_at: string | null;
   has_password: boolean;
+  can_sign_in: boolean;
   sso: string;
   avatar: string;
 }
@@ -27,7 +28,12 @@ interface Provider {
   enabled: boolean;
   auto_register: boolean;
   default_admin: boolean;
+  needs_secret: boolean;
 }
+
+interface Invite { id: number; note: string; is_admin: boolean; expires_at: string }
+
+interface Copy { name: string; size: number; created_at: string }
 
 interface SignIn {
   sessions: {
@@ -61,10 +67,10 @@ class Loader<T> {
 
 @Component({
   selector: 'nw-users',
-  imports: [Avatar, Confirm, DatePipe, Modal],
+  imports: [Avatar, Confirm, DatePipe, Modal, Row],
   template: `
     <section class="panel section" aria-labelledby="users">
-      <div class="section-heading"><h2 id="users">Users</h2><button type="button" class="primary" (click)="adding.set(true)">Add user</button></div>
+      <div class="section-heading"><h2 id="users">Users</h2><div class="inline"><button type="button" (click)="inviting.set('new')">Invite</button><button type="button" class="primary" (click)="adding.set(true)">Add user</button></div></div>
       @if (people.error()) { <p class="message bad" role="alert">{{ people.error() }}</p><button type="button" (click)="people.load()">Retry</button> }
       @for (person of people.value(); track person.id) {
         <button type="button" class="user-row" [attr.aria-label]="'Edit ' + nameOf(person)" (click)="editing.set(person)">
@@ -74,15 +80,44 @@ class Loader<T> {
           <span class="badges">
             @if (person.is_admin) { <span class="badge good">Admin</span> }
             @if (person.sso) { <span class="badge">SSO</span> }
+            @if (!person.can_sign_in) { <span class="badge bad">Cannot sign in</span> }
             @if (person.is_disabled) { <span class="badge bad">Disabled</span> }
           </span>
         </button>
       } @empty { @if (!people.error()) { <p class="muted" role="status">Loading users…</p> } }
     </section>
+    @if (invites.error()) { <p class="message bad" role="alert">{{ invites.error() }}</p> }
+    @if (invites.value()?.length) {
+      <section class="panel section" aria-labelledby="invites"><h2 id="invites">Open invites</h2>
+        @for (invite of invites.value(); track invite.id) {
+          <nw-row [heading]="invite.note || 'Invite'" [badge]="invite.is_admin ? 'Admin' : ''" [detail]="'Works once, until ' + (invite.expires_at | date:'medium')">
+            <button type="button" class="quiet destructive" [attr.aria-label]="'Cancel invite ' + invite.note" (click)="cancelling.set(invite)">Cancel invite</button></nw-row>
+        }
+      </section>
+    }
+    @if (inviting() === 'new') {
+      <nw-modal heading="Invite someone" description="You get a link to send them. They choose their own username and password." action="Create link"
+        [run]="createInvite" (dismiss)="inviting.set('')">
+        <label>Who is it for? (optional)<input name="note" maxlength="128" autocomplete="off"></label>
+        <label class="check"><input type="checkbox" name="is_admin">Instance admin</label>
+      </nw-modal>
+    } @else if (inviting()) {
+      <nw-modal heading="Your invite link" description="Copy it now. It is not shown again. It works once and expires after 7 days." action="Copy link"
+        [run]="copyInvite" (done)="inviting.set(''); toasts.show('Link copied.')" (dismiss)="inviting.set('')">
+        <label>Link<input class="mono" readonly [value]="inviting()"></label>
+      </nw-modal>
+    }
+    @if (cancelling(); as invite) {
+      <nw-confirm heading="Cancel this invite?" description="The link stops working." action="Cancel invite" [run]="cancelInvite"
+        (done)="cancelling.set(null); invites.load()" (dismiss)="cancelling.set(null)" />
+    }
     @if (adding() || editing()) {
       @let person = editing();
       @let own = person?.id === me();
       <nw-modal [heading]="person ? 'Edit ' + nameOf(person) : 'Add user'" [action]="person ? 'Save' : 'Add user'" [run]="save" (done)="saved()" (dismiss)="close()">
+        @if (person && !person.can_sign_in) {
+          <p class="message bad">No password, and no single sign-on that works. Set a password so this person can sign in.</p>
+        }
         <label>Name<input name="display_name" [value]="person?.display_name ?? ''" maxlength="128" autocomplete="off"></label>
         @if (own) {
           <p class="muted">Change your username, email and password in <a href="/settings/account">Settings</a>.</p>
@@ -107,7 +142,17 @@ class Loader<T> {
 })
 export class UsersTab {
   private readonly api = inject(Api);
-  private readonly toasts = inject(Toasts);
+  readonly toasts = inject(Toasts);
+  readonly invites = new Loader(() => this.api.request<Invite[]>('/api/ui/admin/invites'));
+  /** Empty, 'new' while the form is open, then the link itself. */
+  readonly inviting = signal('');
+  readonly cancelling = signal<Invite | null>(null);
+  readonly createInvite = async (data: FormData) => {
+    this.inviting.set((await this.api.send<{ url: string }>('POST', '/api/ui/admin/invites', values(data, [], ['is_admin']))).url);
+    void this.invites.load();
+  };
+  readonly copyInvite = () => copy(this.inviting());
+  readonly cancelInvite = () => this.api.send('DELETE', '/api/ui/admin/invites/' + this.cancelling()!.id);
   readonly people = new Loader(() => this.api.request<Person[]>('/api/ui/admin/users'));
   readonly me = computed(() => this.api.session()?.user.id);
   readonly adding = signal(false);
@@ -151,7 +196,8 @@ export class UsersTab {
       <section class="panel section" aria-labelledby="sso">
         <div class="section-heading"><h2 id="sso">Single sign-on</h2><button type="button" (click)="adding.set(true)">Add provider</button></div>
         @for (provider of data.providers; track provider.id) {
-          <nw-row [heading]="provider.display_name" [badge]="provider.enabled ? 'On' : 'Off'" [tone]="provider.enabled ? 'good' : ''" [detail]="provider.issuer_url">
+          <nw-row [heading]="provider.display_name" [badge]="provider.needs_secret ? 'Needs its secret' : provider.enabled ? 'On' : 'Off'" [tone]="provider.needs_secret ? 'bad' : provider.enabled ? 'good' : ''"
+            [detail]="provider.needs_secret ? 'The saved client secret cannot be read, so nobody can sign in this way. Edit it and enter the secret again.' : provider.issuer_url">
             <button type="button" [attr.aria-label]="'Test ' + provider.display_name" [disabled]="testing()" (click)="test(provider)">Test</button>
             <button type="button" [attr.aria-label]="'Edit ' + provider.display_name" (click)="editing.set(provider)">Edit</button>
             <button type="button" class="quiet destructive" [attr.aria-label]="'Remove ' + provider.display_name" (click)="removing.set(provider)">Remove</button>
@@ -179,8 +225,8 @@ export class UsersTab {
         <label>Name on the button<input name="display_name" [value]="provider?.display_name ?? ''" required maxlength="128"></label>
         <label>Issuer address<input type="url" name="issuer_url" [value]="provider?.issuer_url ?? ''" required maxlength="512" placeholder="https://id.example.com"></label>
         <label>Client ID<input name="client_id" [value]="provider?.client_id ?? ''" required maxlength="255" autocomplete="off"></label>
-        <label>Client secret<input type="password" name="client_secret" [required]="!provider" autocomplete="off" aria-describedby="client-hint"></label>
-        <small id="client-hint">{{ provider ? 'Saved. Leave blank to keep it. A new address needs it again.' : 'Stored encrypted and never shown again.' }}</small>
+        <label>Client secret<input type="password" name="client_secret" [required]="!provider || provider.needs_secret" autocomplete="off" aria-describedby="client-hint"></label>
+        <small id="client-hint">{{ provider?.needs_secret ? 'The saved secret cannot be read. Enter it again.' : provider ? 'Saved. Leave blank to keep it. A new address needs it again.' : 'Stored encrypted and never shown again.' }}</small>
         <label>Scopes<input name="scopes" [value]="provider?.scopes ?? 'openid,profile,email'" required></label>
         <label class="check"><input type="checkbox" name="enabled" [checked]="provider?.enabled ?? true">Show on the sign-in page</label>
         <label class="check"><input type="checkbox" name="auto_register" [checked]="provider?.auto_register">Create accounts for new people</label>
@@ -286,7 +332,7 @@ export class LogsTab implements OnDestroy {
 
 @Component({
   selector: 'nw-backups',
-  imports: [Modal, Row],
+  imports: [Confirm, DatePipe, Modal, Row],
   template: `
     <section class="panel section" aria-labelledby="backups"><h2 id="backups">Backups</h2>
       <nw-row heading="Export" detail="Downloads the whole database, passwords for other services included. Keep it somewhere private.">
@@ -294,6 +340,20 @@ export class LogsTab implements OnDestroy {
       <nw-row heading="Import" detail="Replaces everything here with an exported database.">
         <button type="button" (click)="importing.set(true)">Import database</button></nw-row>
     </section>
+    @if (copies.error()) { <p class="message bad" role="alert">{{ copies.error() }}</p> }
+    @if (copies.value()?.length) {
+      <section class="panel section" aria-labelledby="copies"><h2 id="copies">Copies on the server</h2>
+        <p class="muted">Made before an upgrade or an import, so you can go back. Passwords and sign-ins may be readable in them. Delete them once everything works.</p>
+        @for (copy of copies.value(); track copy.name) {
+          <nw-row [heading]="copy.name" [detail]="(copy.created_at | date:'medium') + ' · ' + size(copy.size)">
+            <button type="button" class="quiet destructive" [attr.aria-label]="'Delete ' + copy.name" (click)="deleting.set(copy)">Delete</button></nw-row>
+        }
+      </section>
+    }
+    @if (deleting(); as copy) {
+      <nw-confirm heading="Delete this copy?" description="You can no longer go back to it. The database in use is not touched." action="Delete copy" [run]="remove"
+        (done)="deleting.set(null); toasts.show('Copy deleted.'); copies.load()" (dismiss)="deleting.set(null)" />
+    }
     @if (importing()) {
       <nw-modal heading="Import database" description="This replaces devices, policies, activity, users and settings. You may have to sign in again."
         action="Import and replace" busyAction="Importing…" [danger]="true" [run]="run" (done)="leave()" (dismiss)="importing.set(false)">
@@ -304,6 +364,11 @@ export class LogsTab implements OnDestroy {
 })
 export class BackupsTab {
   private readonly api = inject(Api);
+  readonly toasts = inject(Toasts);
+  readonly copies = new Loader(() => this.api.request<Copy[]>('/api/ui/admin/backups'));
+  readonly deleting = signal<Copy | null>(null);
+  readonly remove = () => this.api.send('DELETE', '/api/ui/admin/backups/' + encodeURIComponent(this.deleting()!.name));
+  readonly size = (bytes: number) => bytes < 1e6 ? Math.ceil(bytes / 1e3) + ' kB' : (bytes / 1e6).toFixed(1) + ' MB';
   readonly importing = signal(false);
   readonly run = (data: FormData) => this.api.send('POST', '/import', data);
 

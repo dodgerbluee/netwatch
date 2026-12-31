@@ -14,7 +14,7 @@ def test_normalize_wireless_connect():
             "ssid": "Upstairs",
             "ap": "cc:dd:ee:00:11:22",
             "ip": "10.20.0.5",
-            "hostname": "ZacIphone",
+            "hostname": "AlexPhone",
             "oui": "Apple",
             "rssi": -45,
         }

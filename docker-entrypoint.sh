@@ -4,7 +4,8 @@ set -e
 if [ "$(id -u)" = 0 ]; then
   data="${NETWATCH_DATA_DIR:-/data}"
   mkdir -p "$data"
-  find "$data" ! -user netwatch -exec chown netwatch:netwatch {} + 2>/dev/null || true
+  # -h changes a link itself, never the file it points to, which may be outside the data.
+  find "$data/." ! -user netwatch -exec chown -h netwatch:netwatch {} + 2>/dev/null || true
   as_netwatch="setpriv --reuid=netwatch --regid=netwatch --clear-groups"
   # Some network shares refuse a change of owner. Those installs worked as root, so they still do.
   # shellcheck disable=SC2016

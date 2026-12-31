@@ -15,6 +15,7 @@ export interface Session {
   idle_hours: number;
   csrf: string;
   enforcement: boolean;
+  policies: number;
   providers: { name: string; display_name: string }[];
   version: string;
   releases_url: string;

@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
-from typing import Annotated
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from netwatch.auth import guard
@@ -16,15 +17,15 @@ from netwatch.auth.deps import safe_next
 from netwatch.auth.oidc import registry as oidc_registry
 from netwatch.auth.passwords import (
     MIN_LENGTH,
+    BusyError,
     hash_password,
+    in_turn,
     needs_rehash,
     rehash,
-    verify_password,
-    waste_time,
 )
-from netwatch.auth.sessions import create_session, get_active_session, revoke_session
+from netwatch.auth.sessions import create_session, get_active_session, revoke_session, token_hash
 from netwatch.config import Settings
-from netwatch.db.models import User, UserSource
+from netwatch.db.models import Invite, User, UserSource
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
 from netwatch.version import VERSION
@@ -38,8 +39,9 @@ SIGN_IN_ERRORS = {
     "sso_unavailable": "That sign-in service is switched off or cannot be reached.",
     "sso_no_account": "There is no Netwatch account for you. Ask an administrator to add one.",
     "sso_not_connected": (
-        "An account with that name or email already exists. Sign in with its password, "
-        "then connect single sign-on in Settings, Account."
+        "An account with that name or email exists, but it is not connected to this sign-in. "
+        "If it has a password, sign in with that and connect in Settings, Account. If not, ask "
+        "an administrator to set one. On the server, netwatch reset-password NAME does the same."
     ),
     "disabled": "That account is disabled. Ask an administrator.",
 }
@@ -75,11 +77,11 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         if await guard.has_users():
             return RedirectResponse("/login", status_code=303)
 
-        def again(error: str) -> Response:
+        def again(error: str, status: int = 400) -> Response:
             return page(
                 request,
                 "setup.html",
-                400,
+                status,
                 error=error,
                 username=username,
                 display_name=display_name,
@@ -91,9 +93,11 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         if password != password_confirm:
             return again("The passwords do not match.")
         try:
-            password_hash = hash_password(password)
+            password_hash = await in_turn(hash_password, password)
         except ValueError as exc:
             return again(str(exc))
+        except BusyError as exc:
+            return again(exc.detail, exc.status_code)
 
         if plain_http and settings.auth.cookie_secure:
             # The browser would drop a Secure cookie here and sign-in could never work.
@@ -113,6 +117,73 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         log.info("auth.setup.admin_created", username=name)
         response = RedirectResponse("/", status_code=303)
         set_session_cookie(response, request, token, settings)
+        return response
+
+    @router.get("/join/{token}", response_class=HTMLResponse)
+    async def join_page(token: str, request: Request) -> Response:
+        async with session_scope() as session:
+            found = await session.scalar(_open_invite(select(Invite.id), token))
+        if found is None:
+            return page(request, "join.html", 404, gone=True)
+        return page(request, "join.html")
+
+    @router.post("/join/{token}", response_class=HTMLResponse)
+    async def join_submit(
+        token: str,
+        request: Request,
+        username: Annotated[str, Form()],
+        password: Annotated[str, Form()],
+        password_confirm: Annotated[str, Form()],
+        display_name: Annotated[str, Form(max_length=128)] = "",
+    ) -> Response:
+        def again(error: str, status: int = 400) -> Response:
+            return page(
+                request,
+                "join.html",
+                status,
+                error=error,
+                username=username,
+                display_name=display_name,
+            )
+
+        async with session_scope() as session:
+            if await session.scalar(_open_invite(select(Invite.id), token)) is None:
+                return page(request, "join.html", 404, gone=True)
+        name = username.strip().lower()
+        if not 2 <= len(name) <= 64:
+            return again("Use a username of 2 to 64 characters.")
+        if password != password_confirm:
+            return again("The passwords do not match.")
+        try:
+            password_hash = await in_turn(hash_password, password)
+        except ValueError as exc:
+            return again(str(exc))
+        except BusyError as exc:
+            return again(exc.detail, exc.status_code)
+        try:
+            async with session_scope() as session:
+                # Taking the invite and adding the person happen together, so a link
+                # makes one account even when it is sent twice at the same moment.
+                is_admin = await session.scalar(
+                    _open_invite(delete(Invite), token).returning(Invite.is_admin)
+                )
+                if is_admin is None:
+                    return page(request, "join.html", 404, gone=True)
+                user = User(
+                    username=name,
+                    display_name=display_name.strip(),
+                    source=UserSource.LOCAL,
+                    password_hash=password_hash,
+                    is_admin=is_admin,
+                )
+                session.add(user)
+                await session.flush()
+                session_token = await start_session(session, request, user, settings)
+        except IntegrityError:
+            return again("That username is taken.")
+        log.info("auth.invite.used", username=name, admin=is_admin)
+        response = RedirectResponse("/", status_code=303)
+        set_session_cookie(response, request, session_token, settings)
         return response
 
     @router.get("/login", response_class=HTMLResponse)
@@ -161,19 +232,25 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         if not guard.allow_attempt(request, name):
             log.warning("auth.login.limited", username=name, address=guard.client_address(request))
             return again("Too many attempts. Wait a minute and try again.", 429)
+        # Do not hold a database connection while waiting for a turn to check the password.
+        who = select(User).where(User.username == name)
         async with session_scope() as session:
-            user = await session.scalar(select(User).where(User.username == name))
-            if user is None or not user.password_hash:
-                waste_time(password)
-                right = False
-            else:
-                right = verify_password(password, user.password_hash) and not user.is_disabled
-            if user is None or not right:
+            user = await session.scalar(who)
+        stored = user.password_hash if user else ""
+        try:
+            right = await guard.check_password(request, name, password, stored)
+            stronger = await in_turn(rehash, password) if right and needs_rehash(stored) else ""
+        except BusyError as exc:
+            return again(exc.detail, exc.status_code)
+        async with session_scope() as session:
+            user = await session.scalar(who)
+            # The account may have changed while the password was checked.
+            if user is None or not right or user.is_disabled or user.password_hash != stored:
                 log.warning("auth.login.failed", username=name)
                 return again("That username or password is not right.", 401)
-            guard.attempt_was_right(request, name)
-            if needs_rehash(user.password_hash):
-                user.password_hash = rehash(password)
+            guard.forget_attempt(request, name)
+            if stronger:
+                user.password_hash = stronger
             token = await start_session(session, request, user, settings, remember=remember)
         log.info("auth.login.ok", username=name, remember=remember)
         response = RedirectResponse(next, status_code=303)
@@ -191,6 +268,10 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         return response
 
     return router
+
+
+def _open_invite(statement: Any, token: str) -> Any:
+    return statement.where(Invite.token == token_hash(token), Invite.expires_at > datetime.now(UTC))
 
 
 async def start_session(

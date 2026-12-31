@@ -16,7 +16,10 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from netwatch.logging import get_logger
 from netwatch.secretbox import SecretBox
+
+log = get_logger(__name__)
 
 # ---------------------------------------------------------------------------
 # Boot-time settings (env vars only — needed before DB exists)
@@ -204,6 +207,14 @@ SECRET_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
+LOST_SECRET = {
+    "unifi": "Device monitoring and blocking have stopped. Enter the UniFi password again.",
+    "mqtt": "Home Assistant gets no events. Enter the MQTT password again.",
+    "opnsense": "Wired devices are not updated. Enter the OPNsense key and secret again.",
+    "general": "The debug API is closed. Replace its key.",
+}
+
+
 @dataclass
 class Settings:
     """Unified settings object used throughout the app.
@@ -256,7 +267,7 @@ class Settings:
         from netwatch.db.config_store import get_all_config
 
         cfg = await get_all_config()
-        self.unreadable = set()
+        known, self.unreadable = self.unreadable, set()
         for section, names in SECRET_FIELDS.items():
             for name in names:
                 try:
@@ -265,6 +276,8 @@ class Settings:
                 except ValueError:
                     cfg[section][name] = ""
                     self.unreadable.add(section)
+        for section in sorted(self.unreadable - known):
+            log.error("settings.secret.unreadable", section=section, effect=LOST_SECRET[section])
         if "unifi" in cfg:
             self.unifi = UniFiConfig.from_dict(cfg["unifi"])
         if "mqtt" in cfg:

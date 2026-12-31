@@ -270,6 +270,18 @@ class Session(Base):
     user: Mapped[User] = relationship(back_populates="sessions")
 
 
+class Invite(Base):
+    """A link that lets one person create an account. Used or expired ones are deleted."""
+
+    __tablename__ = "invites"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token: Mapped[str] = mapped_column(String(64), unique=True)  # SHA-256 of the link's token.
+    note: Mapped[str] = mapped_column(String(128), default="")
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 # ---------------------------------------------------------------------------
 # OIDC providers (configured via the Settings UI)
 # ---------------------------------------------------------------------------

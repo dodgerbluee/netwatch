@@ -12,13 +12,14 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from netwatch.auth.access import keep_an_admin
 from netwatch.auth.guard import confirm_password, csrf_token, current_user
 from netwatch.auth.oidc import registry as oidc_registry
 from netwatch.auth.oidc_routes import begin, require_provider, set_state_cookie
-from netwatch.auth.passwords import hash_password
+from netwatch.auth.passwords import hash_password, in_turn
 from netwatch.auth.sessions import revoke_all_for_user, revoke_session
 from netwatch.config import Settings
-from netwatch.db.models import Avatar, User
+from netwatch.db.models import Avatar, Policy, User
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
 from netwatch.version import RELEASES_URL, VERSION
@@ -60,9 +61,9 @@ def clean_email(value: str) -> str:
     return email
 
 
-def checked_hash(password: str) -> str:
+async def checked_hash(password: str) -> str:
     try:
-        return hash_password(password)
+        return await in_turn(hash_password, password)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -72,21 +73,6 @@ async def load_user(session: AsyncSession, user_id: int) -> User:
     if user is None:
         raise HTTPException(404, "That person no longer has an account.")
     return user
-
-
-async def keep_an_admin(session: AsyncSession, leaving: User) -> None:
-    """Refuse to delete, disable or demote the last administrator who can sign in."""
-    if not leaving.is_admin or leaving.is_disabled:
-        return
-    others = await session.scalar(
-        select(func.count(User.id)).where(
-            User.is_admin.is_(True), User.is_disabled.is_(False), User.id != leaving.id
-        )
-    )
-    if not others:
-        raise HTTPException(
-            409, "This is the only administrator. Make someone else an administrator first."
-        )
 
 
 async def save_unique(session: AsyncSession) -> None:
@@ -111,6 +97,7 @@ def build_router(settings: Settings) -> APIRouter:
         expires = request.state.session.expires_at
         async with session_scope() as session:
             avatars = await avatar_urls(session)
+            policies = await session.scalar(select(func.count(Policy.id)))
         return {
             "user": {
                 "id": user.id,
@@ -126,6 +113,7 @@ def build_router(settings: Settings) -> APIRouter:
             "idle_hours": settings.auth.session_idle_hours,
             "csrf": csrf_token(settings, request.state.token),
             "enforcement": settings.enforcement_enabled,
+            "policies": policies,
             "providers": oidc_registry.list_public(),
             "version": VERSION,
             "releases_url": RELEASES_URL,
@@ -136,7 +124,7 @@ def build_router(settings: Settings) -> APIRouter:
         user = current_user(request)
         username, email = clean_username(body.username), clean_email(body.email)
         if (username, email) != (user.username, user.email):
-            confirm_password(request, user, body.current_password)
+            await confirm_password(request, user, body.current_password)
         async with session_scope() as session:
             row = await load_user(session, user.id)
             row.display_name = body.display_name.strip()
@@ -153,8 +141,8 @@ def build_router(settings: Settings) -> APIRouter:
             raise HTTPException(
                 400, "You sign in with single sign-on. Change your password at that service."
             )
-        confirm_password(request, user, body.current_password)
-        new_hash = checked_hash(body.new_password)
+        await confirm_password(request, user, body.current_password)
+        new_hash = await checked_hash(body.new_password)
         async with session_scope() as session:
             (await load_user(session, user.id)).password_hash = new_hash
             await revoke_all_for_user(session, user.id, except_token=request.state.token)
@@ -205,7 +193,7 @@ def build_router(settings: Settings) -> APIRouter:
     @router.post("/account/sso/{provider}")
     async def connect(provider: str, body: Confirmation, request: Request) -> Response:
         user = current_user(request)
-        confirm_password(request, user, body.current_password)
+        await confirm_password(request, user, body.current_password)
         found = require_provider(provider)
         try:
             url, state = await begin(
@@ -223,7 +211,7 @@ def build_router(settings: Settings) -> APIRouter:
         user = current_user(request)
         if not user.password_hash:
             raise HTTPException(409, "Single sign-on is the only way into this account.")
-        confirm_password(request, user, body.current_password)
+        await confirm_password(request, user, body.current_password)
         async with session_scope() as session:
             forget_sso(await load_user(session, user.id))
         return {"ok": True}
@@ -231,10 +219,10 @@ def build_router(settings: Settings) -> APIRouter:
     @router.delete("/account")
     async def delete_account(body: Confirmation, request: Request) -> dict[str, bool]:
         user = current_user(request)
-        confirm_password(request, user, body.current_password)
+        await confirm_password(request, user, body.current_password)
         async with session_scope() as session:
             row = await load_user(session, user.id)
-            await keep_an_admin(session, row)
+            await keep_an_admin(session, leaving=row)
             await session.delete(row)
         log.info("auth.account.deleted", username=user.username)
         return {"ok": True}

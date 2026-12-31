@@ -13,11 +13,12 @@ from netwatch.unifi.events import NetworkEvent
 
 @pytest.fixture(autouse=True)
 def _reset_cooldowns():
-    from netwatch.auth.guard import limiter
+    from netwatch.auth.guard import by_account, by_address
     from netwatch.policy import cooldown
 
     cooldown.reset()
-    limiter.reset()
+    by_account.reset()
+    by_address.reset()
     yield
     cooldown.reset()
 

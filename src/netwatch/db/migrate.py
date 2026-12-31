@@ -91,6 +91,18 @@ def back_up(path: Path, version: int) -> Path:
     return copy
 
 
+def stored_copies(path: Path) -> list[Path]:
+    """What `back_up` made, and the database an import replaced. Newest first.
+
+    They stay as they were: passwords and sign-ins may be readable in them.
+    """
+    found = [*(path.parent / "backups").glob("netwatch-schema*.db")]
+    replaced = path.with_suffix(path.suffix + ".pre-restore")
+    if replaced.is_file():
+        found.append(replaced)
+    return sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
 def upgrade(conn: Connection, version: int) -> None:
     for number, step in enumerate(STEPS[version:], start=version + 1):
         step(conn)

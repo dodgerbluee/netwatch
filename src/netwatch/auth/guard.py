@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import ipaddress
+import secrets
 import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
@@ -14,7 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy import select
 
-from netwatch.auth.passwords import verify_password
+from netwatch.auth.passwords import BusyError, in_turn, verify_password, waste_time
 from netwatch.auth.sessions import get_active_session
 from netwatch.config import AuthConfig, Settings
 from netwatch.db.models import User
@@ -86,7 +87,7 @@ def install(app: FastAPI, settings: Settings) -> None:
     ) -> Response:
         path = request.url.path
         unsafe = request.method not in SAFE_METHODS
-        public = path in PUBLIC_PATHS or path.startswith("/static/")
+        public = path in PUBLIC_PATHS or path.startswith(("/static/", "/join/"))
 
         if unsafe and _cross_site(request, settings):
             if request.headers.get("sec-fetch-site"):
@@ -157,43 +158,56 @@ def require_admin(request: Request) -> User:
 
 
 class Limiter:
-    """Counts password attempts per key within a minute."""
+    """Counts password attempts per key within a minute.
+
+    A fixed number of slots, chosen by a secret hash. Unlike a growing table, junk
+    requests cannot use up memory, push out someone's count, or fill it and block everyone.
+    """
+
+    SLOTS = 16384
 
     def __init__(self) -> None:
-        self._counts: dict[str, tuple[int, float]] = {}
+        self._secret = secrets.token_bytes(16)
+        self._slots: dict[int, tuple[int, float]] = {}
+
+    def _slot(self, key: str) -> int:
+        digest = hashlib.blake2b(key.encode(errors="replace"), key=self._secret, digest_size=8)
+        return int.from_bytes(digest.digest()) % self.SLOTS
 
     def allow(self, key: str, limit: int) -> bool:
-        now = time.monotonic()
-        self._counts = {k: v for k, v in self._counts.items() if v[1] > now}
-        count, expires = self._counts.get(key, (0, now + 60))
+        now, slot = time.monotonic(), self._slot(key)
+        count, expires = self._slots.get(slot, (0, 0.0))
+        if expires <= now:
+            count, expires = 0, now + 60
         if count >= limit:
             return False
-        self._counts[key] = (count + 1, expires)
+        self._slots[slot] = (count + 1, expires)
         return True
 
     def give_back(self, key: str) -> None:
-        if key in self._counts:
-            count, expires = self._counts[key]
-            self._counts[key] = (count - 1, expires)
+        slot = self._slot(key)
+        count, expires = self._slots.get(slot, (0, 0.0))
+        if count:
+            self._slots[slot] = (count - 1, expires)
 
     def reset(self) -> None:
-        self._counts.clear()
+        self._slots.clear()
 
 
-limiter = Limiter()
+by_address, by_account = Limiter(), Limiter()
 
 
 def allow_attempt(request: Request, username: str) -> bool:
     """Limit guesses from one address, and guesses at one account from many."""
-    return limiter.allow(
-        "address " + client_address(request), ATTEMPTS_PER_ADDRESS
-    ) and limiter.allow("account " + username, ATTEMPTS_PER_ACCOUNT)
+    return by_address.allow(client_address(request), ATTEMPTS_PER_ADDRESS) and by_account.allow(
+        username, ATTEMPTS_PER_ACCOUNT
+    )
 
 
-def attempt_was_right(request: Request, username: str) -> None:
+def forget_attempt(request: Request, username: str) -> None:
     """Only wrong passwords use up attempts, so a busy household is not slowed down."""
-    limiter.give_back("address " + client_address(request))
-    limiter.give_back("account " + username)
+    by_address.give_back(client_address(request))
+    by_account.give_back(username)
 
 
 def client_address(request: Request) -> str:
@@ -219,12 +233,22 @@ def client_address(request: Request) -> str:
     return str(address)
 
 
-def confirm_password(request: Request, user: User, password: str) -> None:
+async def confirm_password(request: Request, user: User, password: str) -> None:
     """Ask again before changing how someone signs in. SSO-only accounts have none to give."""
     if not user.password_hash:
         return
     if not allow_attempt(request, user.username):
         raise HTTPException(429, "Too many attempts. Wait a minute and try again.")
-    if not verify_password(password, user.password_hash):
+    if not await check_password(request, user.username, password, user.password_hash):
         raise HTTPException(400, "Your current password is not right.")
-    attempt_was_right(request, user.username)
+    forget_attempt(request, user.username)
+
+
+async def check_password(request: Request, username: str, password: str, stored: str) -> bool:
+    try:
+        if not stored:
+            return await in_turn(waste_time, password)
+        return await in_turn(verify_password, password, stored)
+    except BusyError:
+        forget_attempt(request, username)  # Nothing was checked, so it was not a guess.
+        raise
