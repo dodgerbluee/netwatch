@@ -65,7 +65,7 @@ class Loader<T> {
   }
 }
 
-/** Goes into a form that makes an admin or resets a password: a stolen session is not enough. */
+/** Goes into a form that lets someone in or makes an admin: a stolen session is not enough. */
 @Component({
   selector: 'nw-own-password',
   host: { style: 'display: contents' },
@@ -225,7 +225,7 @@ export class UsersTab {
           <button type="button" aria-label="Edit sessions" (click)="sessions.set(true)">Edit</button></nw-row>
       </section>
       <section class="panel section" aria-labelledby="sso">
-        <div class="section-heading"><h2 id="sso">Single sign-on</h2><button type="button" (click)="proof.set(false); adding.set(true)">Add provider</button></div>
+        <div class="section-heading"><h2 id="sso">Single sign-on</h2><button type="button" (click)="proof.set(true); adding.set(true)">Add provider</button></div>
         @for (provider of data.providers; track provider.id) {
           <nw-row [heading]="provider.display_name" [badge]="provider.needs_secret ? 'Needs its secret' : provider.enabled ? 'On' : 'Off'" [tone]="provider.needs_secret ? 'bad' : provider.enabled ? 'good' : ''"
             [detail]="provider.needs_secret ? 'The saved client secret cannot be read, so nobody can sign in this way. Edit it and enter the secret again.' : provider.issuer_url">
@@ -262,7 +262,7 @@ export class UsersTab {
         <label class="check"><input type="checkbox" name="enabled" [checked]="provider?.enabled ?? true">Show on the sign-in page</label>
         <label class="check"><input type="checkbox" name="auto_register" [checked]="provider?.auto_register">Create accounts for new people</label>
         <label class="check"><input type="checkbox" name="default_admin" [checked]="provider?.default_admin">Make those people admins</label>
-        @if (proof()) { <nw-own-password why="Making admins" /> }
+        @if (proof()) { <nw-own-password why="Changing how people sign in" /> }
         <button extra type="button" (click)="modal.attempt('try', tryForm)">{{ modal.busy() === 'try' ? 'Testing…' : 'Test' }}</button>
       </nw-modal>
     }
@@ -295,13 +295,16 @@ export class SignInTab {
     void this.data.load();
   }
 
-  /** Whether the open form starts making admins. The server decides again. */
+  /** Whether the open form lets someone new in. The server decides again. */
   readonly proof = signal(false);
   check(event: Event): void {
     const data = typed(event);
     const old = this.editing();
-    const already = old?.enabled && old.auto_register && old.default_admin && old.issuer_url === data.get('issuer_url');
-    this.proof.set(!already && ['enabled', 'auto_register', 'default_admin'].every(name => data.has(name)));
+    const address = (value: unknown) => String(value).trim().replace(/\/+$/, '');
+    const admins = data.has('default_admin');
+    this.proof.set(!old || address(data.get('issuer_url')) !== address(old.issuer_url) || String(data.get('client_id')).trim() !== old.client_id
+      || !!data.get('client_secret') || data.has('enabled') && !old.enabled
+      || admins !== old.default_admin || admins && data.has('auto_register') !== old.auto_register);
   }
 
   readonly saveSessions = (data: FormData) => {
@@ -373,7 +376,7 @@ export class LogsTab implements OnDestroy {
 
 @Component({
   selector: 'nw-backups',
-  imports: [Confirm, DatePipe, Modal, Row],
+  imports: [Confirm, DatePipe, Modal, OwnPassword, Row],
   template: `
     <section class="panel section" aria-labelledby="backups"><h2 id="backups">Backups</h2>
       <nw-row heading="Export" detail="Downloads the whole database, passwords for other services included. Keep it somewhere private.">
@@ -400,6 +403,7 @@ export class LogsTab implements OnDestroy {
         action="Import and replace" busyAction="Importing…" [danger]="true" [run]="run" (done)="leave()" (dismiss)="importing.set(false)">
         <label>Database file<input type="file" name="snapshot" accept=".db,.sqlite,.sqlite3" required></label>
         <label>Type REPLACE to confirm<input name="confirm" required autocomplete="off"></label>
+        <nw-own-password why="Replacing everyone's accounts" />
       </nw-modal>
     }`,
 })

@@ -100,8 +100,15 @@ test('mobile dark mode, review workflow, confirmation and settings bridge', asyn
     name: 'invalid.db', mimeType: 'application/vnd.sqlite3', buffer: Buffer.from('invalid'),
   });
   await page.getByLabel('Type REPLACE to confirm').fill('wrong');
+  await page.getByLabel('Your current password').fill('wrong');
   await page.getByRole('button', { name: 'Import and replace' }).click();
-  await expect(page.getByRole('dialog').getByRole('alert')).toBeVisible();
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('Type REPLACE to confirm.');
+  await page.getByLabel('Type REPLACE to confirm').fill('REPLACE');
+  await page.getByRole('button', { name: 'Import and replace' }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).toHaveText('Your current password is not right.');
+  await page.getByLabel('Your current password').fill('browser-fixture-only');
+  await page.getByRole('button', { name: 'Import and replace' }).click();
+  await expect(page.getByRole('dialog').getByRole('alert')).not.toHaveText('Your current password is not right.');
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Discard changes' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);

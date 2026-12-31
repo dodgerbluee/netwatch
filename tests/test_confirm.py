@@ -1,4 +1,4 @@
-"""Making an admin and resetting someone's password need the acting admin's own password."""
+"""What lets someone in or makes an admin needs the acting admin's own password."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import pytest
 from sqlalchemy import select
 
 from netwatch.auth.guard import ATTEMPTS_PER_ADDRESS
+from netwatch.auth.oidc import registry
 from netwatch.auth.passwords import AT_ONCE, WAITING, in_turn
 from netwatch.db.models import Invite, OAuthProvider, User
 from netwatch.db.session import session_scope
@@ -18,15 +19,26 @@ from tests.test_web_security import PASSWORD, app, browser, login, user_id
 
 __all__ = ["app"]
 
-ADMINS = {"auto_register": True, "default_admin": True}
+OFF = PROVIDER | {"enabled": False}
 ROUTES = {
     "add an admin": ("POST", "users", {"username": "x2", "password": NEW_PASSWORD, "is_admin": 1}),
     "promote": ("PUT", "users/{viewer}", {"username": "viewer", "is_admin": True}),
     "promote and rename": ("PUT", "users/{viewer}", {"username": "other", "is_admin": True}),
     "reset a password": ("PUT", "users/{viewer}", {"username": "viewer", "password": NEW_PASSWORD}),
     "invite an admin": ("POST", "invites", {"is_admin": True}),
-    "add a provider": ("POST", "providers", PROVIDER | ADMINS | {"client_secret": "x"}),
-    "change a provider": ("PUT", "providers/{provider}", PROVIDER | ADMINS),
+    "add a provider": ("POST", "providers", PROVIDER | {"client_secret": "x"}),
+    "turn a provider on": ("PUT", "providers/{provider}", PROVIDER),
+}
+CHANGES = {
+    "address": {"issuer_url": "https://other.example.com", "client_secret": "x"},
+    "client": {"client_id": "other"},
+    "secret": {"client_secret": "x"},
+    "admins": {"default_admin": True},
+    "new admins": {"default_admin": True, "auto_register": True},
+}
+ROUTES |= {
+    f"change a provider's {what}": ("PUT", "providers/{provider}", OFF | body)
+    for what, body in CHANGES.items()
 }
 
 
@@ -40,6 +52,7 @@ async def ids(app):
                 client_id="id",
                 client_secret=app.state.settings.secret_box.seal("s"),
                 issuer_url="https://id.example.com",
+                enabled=False,
                 kind="generic_oidc",
             )
         )
@@ -156,13 +169,13 @@ async def test_a_full_queue_changes_nothing_and_is_not_a_guess(app, ids):
 
 async def test_everything_else_needs_no_password(app, ids):
     where = f"/api/ui/admin/users/{ids['viewer']}"
-    provider = f"/api/ui/admin/providers/{ids['provider']}"
     async with browser(app) as client:
         await login(client, "admin")
         # Even an admin who has none can do these.
         await change("admin", password_hash="", oidc_provider="home", oidc_subject="s-1")
-        for some in ({}, {"auto_register": True}, {"default_admin": True}):
-            assert (await client.put(provider, json=PROVIDER | some)).is_success
+        async with session_scope() as session:
+            (await session.get(OAuthProvider, ids["provider"])).enabled = True
+        await registry.reload(app.state.settings.secret_box)
         new = {"username": "casey", "password": NEW_PASSWORD}
         assert (await client.post("/api/ui/admin/users", json=new)).is_success
         assert (await client.post("/api/ui/admin/invites", json={})).is_success
@@ -175,20 +188,64 @@ async def test_everything_else_needs_no_password(app, ids):
         assert (await client.put(where, json=renamed | {"is_admin": False})).is_success
 
 
-async def test_a_provider_that_makes_admins_asks_again_only_when_that_grows(app, ids):
+async def test_a_provider_change_that_lets_nobody_in_needs_no_password(app, ids):
     url = f"/api/ui/admin/providers/{ids['provider']}"
     async with browser(app) as client:
         await login(client, "admin")
-        body = PROVIDER | ADMINS
-        proof = {"current_password": PASSWORD}
-        assert (await client.put(url, json=body | proof)).is_success
-        # A new secret or name, turning it off: nobody gains anything.
-        assert (await client.put(url, json=body | {"client_secret": "new"})).is_success
-        moved = body | {"issuer_url": "https://evil.example.com", "client_secret": "x"}
-        assert (await client.put(url, json=moved)).status_code == 400
-        off = body | {"auto_register": False}
-        assert (await client.put(url, json=off)).is_success
-        assert (await client.put(url, json=body)).status_code == 400
+        await change("viewer", is_admin=True)  # Someone has to be able to sign in.
+        await change("admin", password_hash="")
+        for enabled, admins in ((True, True), (False, False)):
+            async with session_scope() as session:
+                row = await session.get(OAuthProvider, ids["provider"])
+                row.enabled, row.auto_register, row.default_admin = enabled, admins, admins
+            same = PROVIDER | {"auto_register": admins, "default_admin": admins}
+            for some in ({}, {"display_name": "New"}, {"scopes": "openid"}, {"enabled": False}):
+                body = same | {"enabled": enabled} | some
+                assert (await client.put(url, json=body)).is_success
+
+
+async def test_an_import_needs_the_admins_own_password(app, monkeypatch):
+    from netwatch.db import backup
+
+    real, restored = backup.restore_snapshot, []
+
+    async def restore(settings, source):
+        restored.append(source)
+        await real(settings, source)
+
+    monkeypatch.setattr(backup, "restore_snapshot", restore)
+    async with browser(app) as client, browser(app) as owner:
+        await login(client, "admin")
+        await login(owner, "admin")
+        files = {"snapshot": ("x.db", (await client.get("/export")).content)}
+        await change("viewer", display_name="Later")
+        before = await everything()
+        folder = app.state.settings.data_dir
+        kept = sorted(folder.iterdir())
+        form, right = {"confirm": "REPLACE"}, {"current_password": PASSWORD}
+
+        async def send(who, more):
+            return await who.post("/import", data=form | more, files=files)
+
+        stored = (await person("admin")).password_hash
+        await change("admin", password_hash="")
+        refused = await send(client, right)
+        assert refused.status_code == 409
+        assert "another administrator" in refused.json()["detail"]
+        await change("admin", password_hash=stored)
+
+        assert (await send(client, {})).status_code == 400
+        wrong = {"current_password": "wrong"}
+        codes = [(await send(client, wrong)).status_code for _ in range(ATTEMPTS_PER_ADDRESS + 1)]
+        assert codes == [400] * ATTEMPTS_PER_ADDRESS + [429]
+        assert (await send(client, right)).status_code == 429
+        assert restored == []
+        assert await everything() == before
+        assert sorted(folder.iterdir()) == kept
+
+        assert (await send(owner, right)).is_success
+        assert len(restored) == 1
+        assert (await person("viewer")).display_name != "Later"
 
 
 async def test_a_role_that_changes_meanwhile_is_not_waved_through(app, ids, monkeypatch):

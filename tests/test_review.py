@@ -185,7 +185,8 @@ async def test_a_lost_key_is_loud_and_never_saves_an_empty_password(app):
         assert (await client.put(url + "/unifi", json=UNIFI)).is_success
         assert (await client.put(url + "/mqtt", json=mqtt | {"password": "p"})).is_success
         assert (await client.post("/api/ui/api-key")).is_success
-        added = await client.post("/api/ui/admin/providers", json=PROVIDER | {"client_secret": "x"})
+        secret = {"client_secret": "x", "current_password": PASSWORD}
+        added = await client.post("/api/ui/admin/providers", json=PROVIDER | secret)
         assert added.is_success
 
     settings.auth.cookie_secret = "a different key"
@@ -206,7 +207,7 @@ async def test_a_lost_key_is_loud_and_never_saves_an_empty_password(app):
         assert provider["needs_secret"] is True
         where = f"/api/ui/admin/providers/{provider['id']}"
         assert (await client.put(where, json=PROVIDER)).status_code == 400
-        assert (await client.put(where, json=PROVIDER | {"client_secret": "x"})).is_success
+        assert (await client.put(where, json=PROVIDER | secret)).is_success
         [provider] = (await client.get("/api/ui/admin/sign-in")).json()["providers"]
         assert provider["needs_secret"] is False
         assert (await client.put(url + "/mqtt", json=mqtt | {"password": "p"})).is_success
@@ -675,6 +676,7 @@ async def test_a_new_provider_with_an_old_name_does_not_inherit_its_people(app, 
         [old] = (await admin.get("/api/ui/admin/sign-in")).json()["providers"]
         assert (await admin.delete(f"/api/ui/admin/providers/{old['id']}")).is_success
         new = PROVIDER | {"issuer_url": "https://other.example.com", "client_secret": "x"}
+        new["current_password"] = PASSWORD
         assert (await admin.post("/api/ui/admin/providers", json=new)).is_success
         sso.issuer, sso.username = "https://other.example.com", "somebody"
         assert await finish(guest) == "/login?error=sso_no_account"

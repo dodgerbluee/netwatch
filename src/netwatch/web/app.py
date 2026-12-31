@@ -269,10 +269,12 @@ def _register_routes(app: FastAPI) -> None:
         request: Request,
         snapshot: Annotated[UploadFile, File()],
         confirm: Annotated[str, Form()] = "",
+        current_password: Annotated[str, Form()] = "",
     ) -> dict[str, bool]:
         """Replace the live DB with the uploaded snapshot.
 
-        Requires `confirm=REPLACE` form field to guard against accidental clicks.
+        Requires `confirm=REPLACE` form field to guard against accidental clicks,
+        and the admin's own password, because the snapshot brings its own admins.
         """
 
         from netwatch.db.backup import restore_snapshot
@@ -280,6 +282,7 @@ def _register_routes(app: FastAPI) -> None:
         guard.require_admin(request)
         if confirm != "REPLACE":
             raise HTTPException(400, "Type REPLACE to confirm.")
+        await guard.confirm_password(request, current_password)
 
         folder = Path(tempfile.mkdtemp(prefix="netwatch-import-"))
         upload = folder / "uploaded.db"
