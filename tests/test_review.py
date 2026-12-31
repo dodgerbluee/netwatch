@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import sqlite3
 import stat
 import subprocess
 import threading
@@ -15,7 +17,7 @@ import structlog
 from sqlalchemy import select, update
 
 from netwatch.auth.bootstrap import KeyLostError
-from netwatch.auth.guard import Limiter
+from netwatch.auth.guard import Limiter, by_account
 from netwatch.auth.passwords import AT_ONCE, WAITING, in_turn
 from netwatch.config import BootSettings, Settings
 from netwatch.db.models import Invite, OAuthProvider, User
@@ -346,3 +348,104 @@ def test_junk_attempts_neither_reset_nor_fill_the_counters():
     assert not limiter.allow("robin", 30)
     assert sum(not limiter.allow(f"person{n}", 30) for n in range(100)) <= 2
     assert len(limiter._slots) <= Limiter.SLOTS
+
+
+async def test_a_stranger_cannot_lock_someone_out(app):
+    async def guess(client, address, password="wrong"):
+        data = {"username": "admin", "password": password}
+        headers = {"X-Forwarded-For": address}
+        return (await client.post("/login", data=data, headers=headers)).status_code
+
+    async with browser(app) as mine, browser(app) as stranger, browser(app) as phone:
+        away = "100.64.9.9"  # Python counts the documentation ranges as private.
+        assert await guess(mine, away, PASSWORD) == 303
+        await mine.get("/api/ui/session")
+        await mine.post("/api/ui/sign-out", headers={"Accept": "application/json"})
+        codes = [await guess(stranger, f"100.64.0.{n}") for n in range(40)]
+        assert codes == [401] * 30 + [429] * 10
+        assert [await guess(stranger, away) for _ in range(20)] == [429] * 20
+        # The browser that was used before still gets in, and so does anyone at home.
+        assert await guess(mine, away, PASSWORD) == 303
+        assert await guess(phone, "192.168.0.9", PASSWORD) == 303
+        # The cookie is no way to guess faster, and it works for its own account only.
+        assert [await guess(mine, away) for _ in range(13)] == [401] * 12 + [429]
+        other = {"username": "viewer", "password": "wrong"}
+        for _ in range(12):
+            await mine.post("/login", data=other, headers={"X-Forwarded-For": "100.64.9.8"})
+        last = await mine.post("/login", data=other, headers={"X-Forwarded-For": "100.64.9.8"})
+        assert last.status_code == 429
+        # Strangers do not use up what someone signed in may try either.
+        change = {"current_password": PASSWORD, "new_password": NEW_PASSWORD}
+        assert (await phone.put("/api/ui/account/password", json=change)).is_success
+
+
+async def test_guesses_sent_at_once_are_counted_before_they_are_checked(app, monkeypatch):
+    checked = []
+    monkeypatch.setattr("netwatch.auth.guard.verify_password", lambda *a: bool(checked.append(a)))
+    async with browser(app) as client:
+        data = {"username": "admin", "password": "wrong"}
+        await asyncio.gather(*(client.post("/login", data=data) for _ in range(60)))
+        for _ in range(3):
+            await client.post("/login", data=data)
+    assert len(checked) == 12
+
+
+async def test_oversized_sign_ins_are_refused_before_anything_is_kept(app):
+    async def chunks():
+        for _ in range(100):
+            yield b"a" * 1024
+
+    form = {"Content-Type": "application/x-www-form-urlencoded"}
+    async with browser(app) as client:
+        big = {"username": "a" * 20_000, "password": "x"}
+        assert (await client.post("/login", data=big)).status_code == 413
+        assert (await client.post("/login", content=chunks(), headers=form)).is_client_error
+        with structlog.testing.capture_logs() as logs:
+            long = await client.post("/login", data={"username": "b" * 65, "password": "x"})
+        assert long.status_code == 401
+        assert "b" * 65 not in long.text + str(logs)
+        assert not by_account._slots
+
+
+# ----- old plain text -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_old_plain_text_is_gone_from_the_raw_files(tmp_path, monkeypatch, interrupted):
+    """The file an older version leaves: current values, and replaced ones in free pages."""
+    old = [f"invented-secret-{n}-" * size for n, size in enumerate((900, 500, 1))]
+    await init_db(Settings(boot=BootSettings(_env_file=None, data_dir=tmp_path)))
+    await dispose_engine()
+    path = tmp_path / "netwatch.db"
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA secure_delete = OFF")
+    conn.execute("PRAGMA user_version = 0")
+    for secret in old:
+        value = json.dumps({"host": "", "password": secret})
+        conn.execute("REPLACE INTO app_config VALUES ('mqtt', ?, '2026-01-01')", (value,))
+        conn.commit()
+    conn.close()
+
+    def found():
+        raw = b"".join(file.read_bytes() for file in tmp_path.glob("netwatch.db*"))
+        return [n for n in range(3) if f"invented-secret-{n}-".encode() in raw]
+
+    assert len(found()) > 1
+    settings = Settings(boot=BootSettings(_env_file=None, data_dir=tmp_path))
+    if interrupted:
+        with monkeypatch.context() as patch:
+            patch.setattr("netwatch.db.session.get_engine", lambda: 1 / 0)
+            with pytest.raises(ZeroDivisionError):
+                await init_db(settings)
+        await dispose_engine()
+    await init_db(settings)
+    assert settings.mqtt.password == old[-1]
+    assert found() == []
+    await settings.save_section("mqtt", {"host": "", "password": old[0]})
+    assert found() == []
+    await dispose_engine()
+    assert found() == []
+    conn = sqlite3.connect(path)
+    left = conn.execute("SELECT count(*) FROM app_config WHERE key = 'scrub_pending'").fetchone()
+    conn.close()
+    assert left == (0,)

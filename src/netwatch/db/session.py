@@ -105,7 +105,6 @@ async def _encrypt_plain_secrets(settings: Settings) -> None:
     from netwatch.db.models import AppConfig, OAuthProvider
 
     box = settings.secret_box
-    changed = False
     async with session_scope() as session:
         for row in (await session.scalars(select(AppConfig))).all():
             fields = SECRET_FIELDS.get(row.key, ())
@@ -113,16 +112,24 @@ async def _encrypt_plain_secrets(settings: Settings) -> None:
                 key: box.seal(value) if key in fields and isinstance(value, str) else value
                 for key, value in row.value.items()
             }
-            changed |= sealed != row.value
-            row.value = sealed
+            if sealed != row.value:
+                row.value = sealed
+                await session.merge(AppConfig(key=migrate.SCRUB, value={}))
         for provider in (await session.scalars(select(OAuthProvider))).all():
             secret = box.seal(provider.client_secret)
-            changed |= secret != provider.client_secret
-            provider.client_secret = secret
-    if changed:
+            if secret != provider.client_secret:
+                provider.client_secret = secret
+                await session.merge(AppConfig(key=migrate.SCRUB, value={}))
+        await session.flush()
+        pending = await session.get(AppConfig, migrate.SCRUB)
+    if pending is not None:
+        # Rewrite the file and empty the WAL, so the plain text is really gone. The row
+        # goes last: if Netwatch stops halfway, the next start does this again.
         async with get_engine().connect() as conn:
             await conn.exec_driver_sql("VACUUM")
             await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        async with session_scope() as session:
+            await session.delete(pending)
 
 
 def _add_missing_columns(conn: Connection) -> None:

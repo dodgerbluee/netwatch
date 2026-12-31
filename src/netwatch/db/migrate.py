@@ -20,6 +20,8 @@ from netwatch.logging import get_logger
 log = get_logger(__name__)
 
 BACKUPS_KEPT = 3
+# This app_config row exists until the file has been rewritten without old plain text.
+SCRUB = "scrub_pending"
 
 
 def _accounts_and_sessions(conn: Connection) -> None:
@@ -42,6 +44,12 @@ def _accounts_and_sessions(conn: Connection) -> None:
                 text("UPDATE sessions SET token = :new WHERE token = :old"),
                 {"new": hashlib.sha256(token.encode()).hexdigest(), "old": token},
             )
+
+    # Old passwords and tokens may still be readable in unused parts of the file.
+    conn.execute(
+        text("INSERT OR IGNORE INTO app_config (key, value, updated_at) VALUES (:key, '{}', :now)"),
+        {"key": SCRUB, "now": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f")},
+    )
 
     # New installations use shorter sessions. This one keeps what it had.
     if conn.execute(text("SELECT count(*) FROM app_config WHERE key = 'auth'")).scalar() == 0:

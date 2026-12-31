@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from netwatch.auth.access import keep_an_admin
-from netwatch.auth.guard import confirm_password, csrf_token, current_user
+from netwatch.auth.guard import confirm_password, csrf_token, current_user, remember_device
 from netwatch.auth.oidc import registry as oidc_registry
 from netwatch.auth.oidc_routes import begin, require_provider, set_state_cookie
 from netwatch.auth.passwords import hash_password, in_turn
@@ -94,6 +94,8 @@ def build_router(settings: Settings) -> APIRouter:
     async def session_info(request: Request, response: Response) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
         user = current_user(request)
+        if user.password_hash:
+            remember_device(request, response, settings, user.username)
         expires = request.state.session.expires_at
         async with session_scope() as session:
             avatars = await avatar_urls(session)
@@ -124,7 +126,7 @@ def build_router(settings: Settings) -> APIRouter:
         user = current_user(request)
         username, email = clean_username(body.username), clean_email(body.email)
         if (username, email) != (user.username, user.email):
-            await confirm_password(request, user, body.current_password)
+            await confirm_password(user, body.current_password)
         async with session_scope() as session:
             row = await load_user(session, user.id)
             row.display_name = body.display_name.strip()
@@ -141,7 +143,7 @@ def build_router(settings: Settings) -> APIRouter:
             raise HTTPException(
                 400, "You sign in with single sign-on. Change your password at that service."
             )
-        await confirm_password(request, user, body.current_password)
+        await confirm_password(user, body.current_password)
         new_hash = await checked_hash(body.new_password)
         async with session_scope() as session:
             (await load_user(session, user.id)).password_hash = new_hash
@@ -193,7 +195,7 @@ def build_router(settings: Settings) -> APIRouter:
     @router.post("/account/sso/{provider}")
     async def connect(provider: str, body: Confirmation, request: Request) -> Response:
         user = current_user(request)
-        await confirm_password(request, user, body.current_password)
+        await confirm_password(user, body.current_password)
         found = require_provider(provider)
         try:
             url, state = await begin(
@@ -211,7 +213,7 @@ def build_router(settings: Settings) -> APIRouter:
         user = current_user(request)
         if not user.password_hash:
             raise HTTPException(409, "Single sign-on is the only way into this account.")
-        await confirm_password(request, user, body.current_password)
+        await confirm_password(user, body.current_password)
         async with session_scope() as session:
             forget_sso(await load_user(session, user.id))
         return {"ok": True}
@@ -219,7 +221,7 @@ def build_router(settings: Settings) -> APIRouter:
     @router.delete("/account")
     async def delete_account(body: Confirmation, request: Request) -> dict[str, bool]:
         user = current_user(request)
-        await confirm_password(request, user, body.current_password)
+        await confirm_password(user, body.current_password)
         async with session_scope() as session:
             row = await load_user(session, user.id)
             await keep_an_admin(session, leaving=row)
