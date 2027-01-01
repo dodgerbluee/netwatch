@@ -8,7 +8,7 @@ import { Toasts } from './ui';
 @Component({
   selector: 'nw-avatar',
   inputs: ['name', 'url'],
-  template: `@if (url) { <img [src]="url" alt=""> } @else { <span aria-hidden="true">{{ name.slice(0, 1).toUpperCase() }}</span> }`,
+  template: `@if (url) { <img [src]="url" alt=""> } @else { <span aria-hidden="true" [attr.data-initial]="name.slice(0, 1).toUpperCase()"></span> }`,
 })
 export class Avatar { name = ''; url = ''; }
 
@@ -52,7 +52,7 @@ export class Avatar { name = ''; url = ''; }
       </details>
     </aside>
     @if (session(); as session) {
-      <div class="mobile-enforcement" [class.enabled]="session.enforcement"><span class="dot" aria-hidden="true"></span>{{ enforcement() }}</div>
+      <aside class="mobile-enforcement" aria-label="Enforcement" [class.enabled]="session.enforcement"><span class="dot" aria-hidden="true"></span>{{ enforcement() }}</aside>
     }
     <ng-content />
     <ng-template #links>

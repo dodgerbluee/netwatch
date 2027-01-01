@@ -1,3 +1,4 @@
+import { AxeBuilder } from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 
 const PASSWORD = 'browser-fixture-only';
@@ -29,6 +30,12 @@ async function layoutProblems(page: Page): Promise<string[]> {
   });
 }
 
+/** What axe finds wrong for people who use a screen reader, a keyboard or need contrast. */
+async function accessProblems(page: Page): Promise<string[]> {
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  return violations.flatMap(found => found.nodes.map(node => `${found.id}: ${node.target.join(' ')} ${node.failureSummary}`));
+}
+
 const pages = [
   '/', '/networks', '/policies', '/history', '/mqtt', '/device/02:00:00:00:00:01', '/device/02:00:00:00:00:01?tab=access',
   '/settings/protection', '/settings/integrations', '/settings/appearance', '/settings/account', '/settings/data',
@@ -44,6 +51,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     await page.setViewportSize({ width, height: 844 });
     await page.goto('/login');
     expect(await layoutProblems(page)).toEqual([]);
+    expect.soft(await accessProblems(page), '/login').toEqual([]);
     await page.screenshot({ path: testInfo.outputPath('login.png') });
     await signIn(page, '/login');
     for (const path of pages) {
@@ -51,6 +59,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
       await expect(page.locator('h1')).toBeVisible();
       await expect(page.getByText(/^Loading/)).toHaveCount(0);
       expect(await layoutProblems(page), path).toEqual([]);
+      expect.soft(await accessProblems(page), path).toEqual([]);
       await page.screenshot({ path: testInfo.outputPath(path.replace(/\W+/g, '_') + '.png') });
     }
     const forms: [string, string][] = [
@@ -67,6 +76,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
       expect(box.x, button).toBeGreaterThanOrEqual(12);
       expect(box.x + box.width).toBeLessThanOrEqual(width - 12);
       expect(await layoutProblems(page), button).toEqual([]);
+      expect.soft(await accessProblems(page), button).toEqual([]);
       await page.screenshot({ path: testInfo.outputPath('form_' + button.replace(/\W+/g, '_') + '.png') });
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);
@@ -536,4 +546,12 @@ test('the log says which messages it has none of, and Sign-in who can create acc
   await expect(page.getByText('No errors since Netwatch started.')).toBeVisible();
   await page.goto('/admin/sign-in');
   await expect(page.getByText(/^Administrators, and people with an invite\./)).toBeVisible();
+});
+
+test('a page name stays on one line next to several buttons on a phone', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page, '/networks');
+  const title = page.locator('h1');
+  const lineHeight = await title.evaluate(element => parseFloat(getComputedStyle(element).lineHeight) || 1.5 * parseFloat(getComputedStyle(element).fontSize));
+  expect((await title.boundingBox())!.height).toBeLessThan(1.5 * lineHeight);
 });

@@ -99,9 +99,9 @@ const typed = (event: Event) => new FormData((event.target as HTMLInputElement).
       <div class="section-heading"><h2 id="users">Users</h2><div class="inline"><button type="button" (click)="proof.set(''); inviting.set('new')">Invite</button><button type="button" class="primary" (click)="proof.set(''); adding.set(true)">Add user</button></div></div>
       @if (people.error()) { <p class="message bad" role="alert">{{ people.error() }}</p><button type="button" (click)="people.load()">Retry</button> }
       @for (person of people.value(); track person.id) {
-        <button type="button" class="user-row" [attr.aria-label]="'Edit ' + nameOf(person)" (click)="proof.set(''); editing.set(person)">
+        <button type="button" class="user-row" (click)="proof.set(''); editing.set(person)">
           <nw-avatar [name]="nameOf(person)" [url]="person.avatar" />
-          <span><strong>{{ nameOf(person) }}</strong>
+          <span><strong><span class="sr-only">Edit </span>{{ nameOf(person) }}</strong>
             <small>{{ person.username }} · {{ person.last_login_at ? 'Last signed in ' + (person.last_login_at | date:'mediumDate') : 'Never signed in' }}</small></span>
           <span class="badges">
             @if (person.is_admin) { <span class="badge good">Instance admin</span> }
