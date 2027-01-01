@@ -31,6 +31,8 @@ approve it from the web UI or a phone notification.
   show only them) on the Devices and Networks pages. This never affects policy.
 - **Accounts** — username and password, with optional single sign-on through any
   OpenID Connect provider. Administrators manage people, sign-in, logs, and backups
+- **Limited history** — sightings are kept for 90 days and actions for one year.
+  Older ones are deleted once a day; devices and policies stay
 - **Backups** — export a consistent SQLite snapshot, or import one to move to
   another machine
 - **Supervised tasks** — background tasks (UniFi listener, MQTT bridge,

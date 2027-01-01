@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import select
+
 from netwatch.db.models import Action, Device, Sighting
 from netwatch.db.session import session_scope
+from netwatch.supervisor import purge_history
 from tests.test_web_security import MAC, app, browser, login
 
 __all__ = ["app"]
@@ -66,3 +69,25 @@ async def test_old_activity_can_be_reached(app):
     async with browser(app) as stranger:
         refused = await stranger.get("/api/ui/mqtt", headers={"Accept": "application/json"})
         assert refused.status_code == 401
+
+
+async def test_only_history_past_its_time_is_deleted(app):
+    now = datetime.now(UTC)
+    async with session_scope() as session:
+        for days in (0, 89, 91, 364, 366):
+            at = now - timedelta(days=days)
+            session.add(Sighting(mac=MAC, event="connected", ssid=str(days), observed_at=at))
+            session.add(Action(mac=MAC, kind="block", result="ok", ssid=str(days), created_at=at))
+        # More than one step.
+        long_ago = now - timedelta(days=400)
+        session.add_all(
+            Sighting(mac=MAC, event="connected", ssid="many", observed_at=long_ago)
+            for _ in range(2500)
+        )
+    await purge_history()
+    async with session_scope() as session:
+        seen = await session.scalars(select(Sighting.ssid).order_by(Sighting.id))
+        done = await session.scalars(select(Action.ssid).order_by(Action.id))
+        assert list(seen) == ["0", "89"]
+        assert list(done) == ["0", "89", "91", "364"]
+        assert await session.get(Device, MAC) is not None

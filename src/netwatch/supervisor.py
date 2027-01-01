@@ -85,6 +85,7 @@ class Supervisor:
             config_guard=lambda s: s.opnsense.enabled,
         )
         self.register("oidc-state-purge", _run_oidc_state_purge)
+        self.register("history-purge", _run_history_purge)
 
         for t in self._tasks:
             self._start_task(t)
@@ -176,3 +177,31 @@ async def _run_oidc_state_purge(_settings: Settings) -> None:
                 log.info("oidc.state.purged", count=n)
         except Exception as exc:
             log.warning("oidc.state.purge.failed", error=repr(exc))
+
+
+async def _run_history_purge(_settings: Settings) -> None:
+    await asyncio.sleep(60)  # Starting up comes first.
+    while True:
+        try:
+            await purge_history()
+        except Exception as exc:
+            log.warning("history.purge.failed", error=repr(exc))
+        await asyncio.sleep(24 * 3600)
+
+
+async def purge_history() -> None:
+    """In small steps, so that new sightings never wait long to be saved."""
+    from netwatch.db.repository import delete_old_history
+    from netwatch.db.session import session_scope
+
+    sightings = actions = 0
+    while True:
+        async with session_scope() as session:
+            step = await delete_old_history(session)
+        sightings += step[0]
+        actions += step[1]
+        if not any(step):
+            break
+        await asyncio.sleep(0.1)
+    if sightings or actions:
+        log.info("history.purged", sightings=sightings, actions=actions)

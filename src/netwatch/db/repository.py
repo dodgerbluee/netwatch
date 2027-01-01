@@ -6,10 +6,10 @@ web UI. Keeps SQL out of those modules.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import or_, select, tuple_, update
+from sqlalchemy import delete, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from netwatch.db.models import (
@@ -291,6 +291,30 @@ async def action_choices(session: AsyncSession) -> tuple[list[str], list[str]]:
         select(Action.ssid).where(Action.ssid != "").distinct().order_by(Action.ssid)
     )
     return [str(kind) for kind in kinds], list(ssids)
+
+
+# ---------------------------------------------------------------------------
+# Old history
+# ---------------------------------------------------------------------------
+
+SIGHTINGS_KEPT = timedelta(days=90)
+ACTIONS_KEPT = timedelta(days=365)
+
+
+async def delete_old_history(session: AsyncSession, *, limit: int = 2000) -> tuple[int, int]:
+    """Deletes up to `limit` sightings and as many actions that are past their time, and
+    returns how many of each. Devices and policies stay.
+    """
+    now = datetime.now(UTC)
+    removed = []
+    for table, at, kept in (
+        (Sighting, Sighting.observed_at, SIGHTINGS_KEPT),
+        (Action, Action.created_at, ACTIONS_KEPT),
+    ):
+        old = select(table.id).where(at < now - kept).limit(limit)
+        result: Any = await session.execute(delete(table).where(table.id.in_(old)))
+        removed.append(int(result.rowcount or 0))
+    return removed[0], removed[1]
 
 
 # ---------------------------------------------------------------------------
