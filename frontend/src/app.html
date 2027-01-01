@@ -17,7 +17,7 @@
               <div class="inline">
                 <button type="button" (click)="verify()" [disabled]="busy()">Verify with UniFi</button>
                 <button class="button" type="button" (click)="load()" [disabled]="loading()">
-                  <span class="icon refresh" aria-hidden="true"></span>{{ loading() ? 'Refreshing…' : 'Refresh' }}
+                  <nw-icon name="refresh" />{{ loading() ? 'Refreshing…' : 'Refresh' }}
                 </button>
               </div>
             </div>
@@ -32,7 +32,7 @@
                 <button class="stat" type="button"
                   [attr.aria-pressed]="stat.field ? param(stat.field) === stat.value : !param('status') && !param('online') && !param('q') && !param('conn') && !param('owner')"
                   (click)="showOnly(stat.field, stat.value)">
-                  <span class="stat-icon" [class]="'stat-icon ' + stat.tone"><span [class]="'icon ' + stat.icon" aria-hidden="true"></span></span>
+                  <span class="stat-icon" [class]="'stat-icon ' + stat.tone"><nw-icon [name]="stat.icon" /></span>
                   <span class="stat-label">{{ stat.label }}</span><strong>{{ stat.count }}</strong>
                 </button>
               }
@@ -47,12 +47,12 @@
               </div>
               <div class="filters inventory-filters">
                 <label class="search-field">Search devices
-                  <span class="search-input"><span class="icon search" aria-hidden="true"></span>
+                  <span class="search-input"><nw-icon name="search" />
                   <input type="search" placeholder="Name, MAC, IP or network" [value]="param('q')" (input)="setParam('q', $any($event.target).value, true)"></span>
                 </label>
                 <button class="filter-toggle" type="button" [attr.aria-expanded]="filtersExpanded()"
                   aria-controls="device-filters" (click)="filtersExpanded.update(value => !value)">
-                  <span class="icon settings" aria-hidden="true"></span> Filters
+                  <nw-icon name="settings" /> Filters
                   @if (activeFilterCount()) { <span class="badge">{{ activeFilterCount() }}</span> }
                 </button>
                 <div id="device-filters" class="filter-options" [class.expanded]="filtersExpanded()">
@@ -92,7 +92,7 @@
                     @for (device of visibleDevices(); track device.mac) {
                       <tr role="row">
                         <td role="cell"><a class="device-link" [href]="deviceUrl(device.mac)">
-                          <span class="device-icon"><span [class]="device.connection_type === 'wired' ? 'icon devices' : 'icon wifi'" aria-hidden="true"></span></span>
+                          <span class="device-icon"><nw-icon [name]="device.connection_type === 'wired' ? 'devices' : 'wifi'" /></span>
                           <span class="device-identity"><strong>{{ deviceName(device) }}</strong><small class="mono">{{ device.mac }}</small></span>
                         </a></td>
                         <td role="cell"><span [class]="'badge ' + device.status">{{ statusLabels[device.status] }}</span>
@@ -112,7 +112,7 @@
                 }
               } @else {
                 <div class="empty">
-                  <span class="empty-icon icon devices" aria-hidden="true"></span>
+                  <span class="empty-icon"><nw-icon name="devices" /></span>
                   <h3>{{ devices().length ? 'No devices match' : 'No devices yet' }}</h3>
                   <p>{{ devices().length ? 'Try a different search or clear your filters.' : 'Devices appear here after Netwatch receives network sightings.' }}</p>
                   @if (devices().length) { <button type="button" (click)="clearFilters()">Clear filters</button> }
@@ -222,7 +222,7 @@
             <div class="page-heading"><div><h1>Networks</h1><p>See what’s connected and which approved devices can return.</p></div>
               <div class="inline">
                 <button class="button" type="button" (click)="load()" [disabled]="loading()">
-                  <span class="icon refresh" aria-hidden="true"></span>{{ loading() ? 'Refreshing…' : 'Refresh' }}
+                  <nw-icon name="refresh" />{{ loading() ? 'Refreshing…' : 'Refresh' }}
                 </button>
                 <a class="button" href="/policies">{{ isAdmin() ? 'Manage policies' : 'View policies' }}</a>
               </div></div>

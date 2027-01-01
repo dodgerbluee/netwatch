@@ -1,6 +1,7 @@
 import { Component, Injector, OnDestroy, afterNextRender, computed, inject, input, signal, viewChild } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { Api, messageOf } from './api';
+import { Icon } from './icon';
 import { copy, currentTab, values } from './settings';
 import { Avatar } from './shell';
 import { Confirm, Modal, Row, Toasts } from './ui';
@@ -246,12 +247,13 @@ export class UsersTab {
 /** Where the provider sends people back to, shown whole with a button to copy it. */
 @Component({
   selector: 'nw-callback-address',
+  imports: [Icon],
   host: { class: 'field callback' },
   template: `
     <strong>Callback address</strong>
     <code>{{ address() }}</code>
     <button type="button" class="primary" aria-label="Copy callback address" (click)="copy()">
-      <span [class]="'icon ' + (result() === 'copied' ? 'check' : 'copy')" aria-hidden="true"></span>{{ result() === 'copied' ? 'Copied' : 'Copy' }}</button>
+      <nw-icon [name]="result() === 'copied' ? 'check' : 'copy'" />{{ result() === 'copied' ? 'Copied' : 'Copy' }}</button>
     <small role="status" [class]="result() === 'failed' ? 'bad' : 'sr-only'">{{
       result() === 'copied' ? 'Callback address copied' : result() === 'failed' ? 'Could not copy. Select the address and copy it yourself.' : '' }}</small>`,
 })

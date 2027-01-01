@@ -4,6 +4,7 @@ import { bootstrapApplication } from '@angular/platform-browser';
 import { Admin } from './admin';
 import { Api, messageOf } from './api';
 import { Device, DeviceForm, KINDS, Mutation, Policy, PolicyForm, hasNetwork, nameOf } from './devices';
+import { Icon, IconName } from './icon';
 import { Settings } from './settings';
 import { Shell } from './shell';
 import { Confirm, Row, ToastList, Toasts, closeModals, modalIsOpen } from './ui';
@@ -66,7 +67,7 @@ interface Confirmation {
 
 @Component({
   selector: 'nw-app',
-  imports: [Admin, Confirm, DatePipe, DeviceForm, NgTemplateOutlet, PolicyForm, Row, Settings, Shell, ToastList],
+  imports: [Admin, Confirm, DatePipe, DeviceForm, Icon, NgTemplateOutlet, PolicyForm, Row, Settings, Shell, ToastList],
   templateUrl: './app.html',
 })
 class App {
@@ -109,7 +110,7 @@ class App {
     if (!remembered) return this.devices();
     return this.devices().filter(d => d.remembered === (remembered === 'only'));
   });
-  readonly stats = computed(() => {
+  readonly stats = computed((): { label: string; count: number; field: string; value: string; icon: IconName; tone: string }[] => {
     const devices = this.scopedDevices();
     return [
       { label: 'Total devices', count: devices.length, field: '', value: '', icon: 'devices', tone: 'accent' },
