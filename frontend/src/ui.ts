@@ -3,6 +3,9 @@ import {
 } from '@angular/core';
 import { messageOf } from './api';
 
+/** What a test answers when all is well. A form shows it as a badge. */
+export const WORKS = 'It works';
+
 @Injectable({ providedIn: 'root' })
 export class Toasts {
   readonly items = signal<{ id: number; text: string; bad: boolean }[]>([]);
@@ -86,7 +89,7 @@ export const modalIsOpen = () => openModals.length > 0;
           @if (note()) { <p class="message good" role="status">{{ note() }}</p> }
           <div [class]="testHint() ? 'trial' : 'extra'">
             <fieldset class="extra" [disabled]="busy()"><ng-content select="[extra]" /></fieldset>
-            @if (testHint()) { <span role="status" [class.bad]="tested()?.bad">{{ busy() === 'try' ? 'Testing…' : tested()?.text || testHint() }}</span> }
+            @if (testHint()) { <span role="status" [class.bad]="tested()?.bad">@if (busy() !== 'try' && tested()?.text === WORKS) {<span class="badge good">{{ WORKS }}</span>} @else {{{ busy() === 'try' ? 'Testing…' : tested()?.text || testHint() }}}</span> }
           </div>
           <button type="button" [disabled]="busy()" (click)="requestClose()">Cancel</button>
           <button [class]="danger() ? 'danger' : 'primary'" [disabled]="busy()">{{ busy() === 'run' ? busyAction() : action() }}</button>
@@ -109,6 +112,7 @@ export class Modal implements AfterViewInit, OnDestroy {
   readonly action = input('Save');
   readonly busyAction = input('Saving…');
   readonly danger = input(false);
+  protected readonly WORKS = WORKS;
   /** Stands beside the extra button, a test. Its result then shows there instead of above the buttons. */
   readonly testHint = input('');
   /** Saves the form. What it throws is shown above the buttons and nothing typed is lost. */
