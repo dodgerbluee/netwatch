@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     username="operator", display_name="Alex", password_hash=password, is_admin=True
                 ),
                 User(username="viewer", display_name="Jamie", password_hash=password),
-                User(username="sam", oidc_provider="removed", oidc_subject="invented"),
+                User(username="sam"),
                 Policy(ssid="Workshop / IoT", internal_name="Workshop", vlan=30),
                 Device(
                     mac="02:00:00:00:00:01",
@@ -166,6 +166,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 if __name__ == "__main__":
     port = int(os.environ.get("NETWATCH_UI_PORT", "18099"))
     serve_in_background(port + 1)
+    serve_in_background(port + 2)
     with TemporaryDirectory(prefix="netwatch-ui-test-") as directory:
         boot = BootSettings(_env_file=None, data_dir=Path(directory))  # type: ignore[call-arg]
         app = create_app(settings=Settings(boot=boot), lifespan=lifespan)

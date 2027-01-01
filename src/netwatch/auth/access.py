@@ -14,20 +14,32 @@ from netwatch.logging import get_logger
 log = get_logger(__name__)
 
 
-def can_sign_in(user: User, *, without_provider: str = "") -> bool:
+def has_a_way_in(user: User, *, without_provider: int | None = None) -> bool:
     """Has a password, or is connected to a provider that is switched on and usable."""
-    if user.is_disabled:
-        return False
-    return bool(user.password_hash) or registry.recognises(
-        name=user.oidc_provider,
-        issuer=user.oidc_issuer,
-        subject=user.oidc_subject,
-        without=without_provider,
+    return bool(user.password_hash) or any(
+        link.provider_id != without_provider
+        and registry.get(link.provider.name) is not None
+        and link.provider.vouches_for(link)
+        for link in user.connections
     )
 
 
+def can_sign_in(user: User, *, without_provider: int | None = None) -> bool:
+    return not user.is_disabled and has_a_way_in(user, without_provider=without_provider)
+
+
+def keep_own_way_in(me: User, *, without_provider: int) -> None:
+    """An administrator cannot remove or switch off the only provider they can use themselves."""
+    if can_sign_in(me) and not can_sign_in(me, without_provider=without_provider):
+        raise HTTPException(
+            409,
+            "This is your only way to sign in. Ask another administrator to set a password for "
+            "you first.",
+        )
+
+
 async def keep_an_admin(
-    session: AsyncSession, *, leaving: User | None = None, without_provider: str = ""
+    session: AsyncSession, *, leaving: User | None = None, without_provider: int | None = None
 ) -> None:
     """Refuse a change after which no administrator could sign in."""
     admins = (await session.scalars(select(User).where(User.is_admin.is_(True)))).all()

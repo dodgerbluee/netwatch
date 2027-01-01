@@ -1,4 +1,4 @@
-"""Connecting single sign-on to an account that exists already.
+"""Who is connected to which provider, and connecting an account that exists already.
 
 Someone the provider vouches for may have the name of an account here. That proves nothing
 about the account, so they are asked for its password once. Until then the verified identity
@@ -10,6 +10,7 @@ from __future__ import annotations
 import secrets
 import unicodedata
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,14 +18,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from netwatch.auth.oidc import registry
 from netwatch.auth.oidc.providers import OIDCIdentity
 from netwatch.auth.sessions import token_hash
-from netwatch.db.models import PendingLink, User
+from netwatch.db.models import OAuthProvider, OAuthState, PendingLink, SsoConnection, User
 
 CONNECT_COOKIE = "netwatch_connect"
 CONNECT_PATH = "/auth/oidc/connect"
 CONNECT_TTL = timedelta(minutes=10)
 
 
-def _key(name: str) -> str:
+def name_key(name: str) -> str:
     """Equal for names that differ only in case, outer spaces or how letters are encoded."""
     return unicodedata.normalize("NFKC", name.strip()).casefold()
 
@@ -33,35 +34,65 @@ async def account_named(session: AsyncSession, name: str) -> User | None:
     names = (await session.execute(select(User.id, User.username))).all()
     # An exact match first: older versions may have stored two names that look the same.
     same = sorted(
-        (row.username != name, row.id) for row in names if _key(row.username) == _key(name)
+        (row.username != name, row.id) for row in names if name_key(row.username) == name_key(name)
     )
     return await session.get(User, same[0][1]) if same else None
 
 
-async def owner_of(session: AsyncSession, provider: str, issuer: str, subject: str) -> User | None:
-    """The account this person is connected to."""
+async def owner_of(
+    session: AsyncSession, provider_id: int, issuer: str, subject: str
+) -> User | None:
+    """The account this person at this provider is connected to."""
     user: User | None = await session.scalar(
-        select(User).where(User.oidc_subject == subject, User.oidc_issuer == issuer)
-    )
-    if user is None:
-        # Connected before issuers were recorded, or the provider has moved since.
-        user = await session.scalar(
-            select(User).where(
-                User.oidc_subject == subject,
-                User.oidc_issuer == "",
-                User.oidc_provider == provider,
-            )
+        select(User)
+        .join(SsoConnection)
+        .where(
+            SsoConnection.provider_id == provider_id,
+            SsoConnection.subject == subject,
+            SsoConnection.issuer.in_(("", issuer)),
         )
+        # One from before issuers were recorded counts only when there is no exact one.
+        .order_by(SsoConnection.issuer == "")
+        .limit(1)
+    )
     return user
 
 
-def why_not(user: User) -> str:
+def connection_to(user: User, provider_id: int) -> SsoConnection | None:
+    return next((link for link in user.connections if link.provider_id == provider_id), None)
+
+
+def attach(user: User, provider: OAuthProvider, issuer: str, subject: str) -> SsoConnection:
+    """Connect them. It replaces the connection this account had to the same provider."""
+    link = connection_to(user, provider.id)
+    if link is None:
+        link = SsoConnection(provider_id=provider.id)
+        user.connections.append(link)
+    link.issuer, link.subject = issuer, subject
+    link.connected_at, link.last_used_at = datetime.now(UTC), None
+    return link
+
+
+async def forget_provider(session: AsyncSession, provider: OAuthProvider) -> int:
+    """Delete everyone's connection to it, and every sign-in or connection with it that is not
+    finished yet. Returns the number of connections.
+    """
+    gone: Any = await session.execute(
+        delete(SsoConnection).where(SsoConnection.provider_id == provider.id)
+    )
+    await session.execute(delete(PendingLink).where(PendingLink.provider_name == provider.name))
+    await session.execute(delete(OAuthState).where(OAuthState.provider_name == provider.name))
+    return int(gone.rowcount or 0)
+
+
+def why_not(user: User, provider: OAuthProvider) -> str:
     """The sign-in page's code for an account that cannot be connected, or empty."""
     if user.is_disabled:
         return "sso_name_disabled"
     if not user.password_hash:
         return "sso_name_no_password"
-    if user.oidc_subject:
+    link = connection_to(user, provider.id)
+    if link is not None and provider.vouches_for(link):
         return "sso_name_connected"
     return ""
 
@@ -72,7 +103,9 @@ async def hold(
     """Keep the identity until the password is given. Returns the cookie's token."""
     await session.execute(
         delete(PendingLink).where(
-            PendingLink.issuer == identity.issuer, PendingLink.subject == identity.subject
+            PendingLink.provider_name == provider,
+            PendingLink.issuer == identity.issuer,
+            PendingLink.subject == identity.subject,
         )
     )
     token = secrets.token_urlsafe(32)
@@ -90,24 +123,31 @@ async def hold(
     return token
 
 
-async def waiting(session: AsyncSession, token: str) -> tuple[PendingLink, User] | None:
-    """What this browser may still finish, and the account as it is now."""
+async def waiting(
+    session: AsyncSession, token: str
+) -> tuple[PendingLink, User, OAuthProvider] | None:
+    """What this browser may still finish, with the account and provider as they are now."""
     row = await session.get(PendingLink, token_hash(token)) if token else None
     if row is None:
         return None
     created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=UTC)
     user = await session.get(User, row.user_id)
+    provider = await session.scalar(
+        select(OAuthProvider).where(OAuthProvider.name == row.provider_name)
+    )
     if (
         datetime.now(UTC) - created > CONNECT_TTL
         or user is None
-        or why_not(user)
+        or provider is None
+        or why_not(user, provider)
         # A new password ends everything that was started before it.
         or row.password_mark != token_hash(user.password_hash)
-        or registry.get(row.provider_name) is None
-        or not registry.recognises(name=row.provider_name, issuer=row.issuer, subject=row.subject)
+        or registry.get(provider.name) is None
+        or not provider.enabled
+        or provider.issuer != row.issuer
     ):
         return None
-    return row, user
+    return row, user, provider
 
 
 async def finish(session: AsyncSession, token: str) -> tuple[PendingLink, User] | None:
@@ -121,12 +161,12 @@ async def finish(session: AsyncSession, token: str) -> tuple[PendingLink, User] 
     found = await waiting(session, token)
     if found is None:
         return None
-    row, user = found
+    row, user, provider = found
     await session.delete(row)
-    if await owner_of(session, row.provider_name, row.issuer, row.subject) is not None:
+    if await owner_of(session, provider.id, row.issuer, row.subject) is not None:
         return None  # Connected to another account in the meantime.
-    user.oidc_provider, user.oidc_issuer = row.provider_name, row.issuer
-    user.oidc_subject = row.subject
+    link = attach(user, provider, row.issuer, row.subject)
+    link.last_used_at = link.connected_at  # It also signs them in.
     return row, user
 
 

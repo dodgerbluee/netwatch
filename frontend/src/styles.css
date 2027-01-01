@@ -333,6 +333,30 @@ nw-avatar [data-initial]::before { content: attr(data-initial); }
 .switches .setting-row { flex-wrap: nowrap; min-height: 0; padding-block: var(--space-2); border: 0; }
 .switches .setting-row > :first-child { flex-basis: 0; }
 
+/* Single sign-on connections */
+.sso { padding: var(--space-4) 0 var(--space-1); border-top: 1px solid var(--border); min-width: 0; }
+.sso > p { font-size: .87rem; }
+.sso h3 { font-size: 1rem; }
+.sso > .none { padding: var(--space-3) 0; color: var(--muted); }
+.sso nw-row { min-height: 0; flex-wrap: nowrap; }
+.sso nw-row > :first-child { flex-basis: 0; }
+.connections { width: 100%; margin-top: var(--space-2); border-collapse: collapse; }
+.connections th { padding: var(--space-2) var(--space-3) var(--space-2) 0; color: var(--muted); font-size: 13px; font-weight: 640; text-align: left; }
+.connections td { padding: var(--space-2) var(--space-3) var(--space-2) 0; border-top: 1px solid var(--border); font-size: .91rem; }
+.connections :is(th, td):last-child { padding-right: 0; }
+.connections td:has(button) { width: 1%; }
+.connections button { white-space: nowrap; }
+.connections button:disabled { cursor: default; }
+.connections .badge { margin-left: var(--space-2); }
+@media (max-width: 600px) {
+  .connections, .connections :is(tbody, tr) { display: block; }
+  .connections thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .connections tr { padding: var(--space-3) 0; border-top: 1px solid var(--border); }
+  .connections td, .connections td:has(button) { display: flex; gap: var(--space-3); width: auto; padding: var(--space-1) 0; border: 0; }
+  .connections td[data-label]::before { content: attr(data-label); content: attr(data-label) / ""; flex: none; width: 84px; color: var(--muted); }
+  .connections td:has(button) { padding-top: var(--space-2); }
+}
+
 /* Icons and selects */
 .icon { display: inline-block; flex: 0 0 auto; width: 19px; height: 19px; vertical-align: middle; }
 nw-icon { display: contents; }

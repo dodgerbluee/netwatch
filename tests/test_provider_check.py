@@ -16,8 +16,8 @@ from netwatch.auth.oidc import discovery, providers
 from netwatch.db.models import Invite, OAuthProvider, PendingLink, Session
 from netwatch.db.session import session_scope
 from netwatch.secretbox import SecretBox
-from tests.test_accounts import finish, person, sso
-from tests.test_review import change
+from tests.test_accounts import finish, person, sso, subjects
+from tests.test_review import change, link
 from tests.test_web_security import PASSWORD, app, browser, login, user_id
 
 __all__ = ["app", "sso"]
@@ -55,19 +55,24 @@ def service(monkeypatch):
     discovery.invalidate_cache()
 
 
-@pytest.fixture
-async def saved(app):
+async def add_provider(app, name, issuer_url=HOME + "/", **values):
     async with session_scope() as session:
         row = OAuthProvider(
-            name="home",
-            display_name="Home",
+            name=name,
+            display_name=name.title(),
             client_id="id",
             client_secret=app.state.settings.secret_box.seal("saved-secret"),
-            issuer_url=HOME + "/",
+            issuer_url=issuer_url,
+            **values,
         )
         session.add(row)
         await session.flush()
         return row.id
+
+
+@pytest.fixture
+async def saved(app):
+    return await add_provider(app, "home")
 
 
 async def check(app, **body):
@@ -185,11 +190,9 @@ def test_openid_is_always_asked_for(typed, asked):
 
 # ----- disconnecting someone -------------------------------------------------
 
-LINK = {"oidc_provider": "home", "oidc_issuer": HOME, "oidc_subject": "s-1"}
-
 
 async def path_for(username):
-    return f"/api/ui/admin/users/{await user_id(username)}/sso"
+    return f"/api/ui/admin/users/{await user_id(username)}/sso/home"
 
 
 async def count(model):
@@ -198,7 +201,7 @@ async def count(model):
 
 
 async def test_an_admin_disconnects_someone_and_they_are_signed_out(app, sso):
-    await change("viewer", **LINK)
+    await link("viewer")
     viewer = await user_id("viewer")
     async with session_scope() as session:
         session.add(
@@ -226,7 +229,7 @@ async def test_an_admin_disconnects_someone_and_they_are_signed_out(app, sso):
         assert (await admin.get("/api/ui/session")).is_success
         assert await count(PendingLink) == 0
         user = await person("viewer")
-        assert (user.oidc_provider, user.oidc_issuer, user.oidc_subject) == ("", "", "")
+        assert user.connections == []
         assert user.password_hash
         # Again there is nothing to disconnect, and the way back is the password.
         assert (await admin.delete(await path_for("viewer"))).status_code == 409
@@ -234,12 +237,13 @@ async def test_an_admin_disconnects_someone_and_they_are_signed_out(app, sso):
         assert await finish(one) == "/auth/oidc/connect"
         done = await one.post("/auth/oidc/connect", data={"password": PASSWORD})
         assert done.headers["location"] == "/"
-    assert (await person("viewer")).oidc_subject == "s-1"
+    assert await subjects("viewer") == {"home": "s-1"}
 
 
 async def test_who_cannot_be_disconnected(app, sso):
-    await change("admin", **LINK)
-    await change("viewer", **LINK | {"oidc_subject": "s-2"}, password_hash="")
+    await link("admin")
+    await link("viewer", "s-2")
+    await change("viewer", password_hash="")
     async with browser(app) as client:
         await login(client, "admin")
         own = await client.delete(await path_for("admin"))
@@ -248,25 +252,26 @@ async def test_who_cannot_be_disconnected(app, sso):
         stuck = await client.delete(await path_for("viewer"))
         assert stuck.status_code == 409
         assert stuck.json()["detail"] == "Set a password first, or they can't get in"
-        assert (await client.delete("/api/ui/admin/users/999/sso")).status_code == 404
+        assert (await client.delete("/api/ui/admin/users/999/sso/home")).status_code == 404
         assert (await client.get("/api/ui/session")).is_success
-    assert (await person("admin")).oidc_subject == "s-1"
-    assert (await person("viewer")).oidc_subject == "s-2"
+    assert await subjects("admin") == {"home": "s-1"}
+    assert await subjects("viewer") == {"home": "s-2"}
 
 
 async def test_only_an_admin_disconnects_others(app, sso):
-    await change("admin", **LINK)
+    await link("admin")
     async with browser(app) as client:
         path = await path_for("admin")
         signed_out = await client.delete(path, headers={"Accept": "application/json"})
         assert signed_out.status_code == 401
         await login(client, "viewer")
         assert (await client.delete(path)).status_code == 403
-    assert (await person("admin")).oidc_subject == "s-1"
+    assert await subjects("admin") == {"home": "s-1"}
 
 
 async def test_an_admins_unused_invites_stay(app, sso):
-    await change("viewer", is_admin=True, **LINK)
+    await change("viewer", is_admin=True)
+    await link("viewer")
     async with browser(app) as client, browser(app) as admin:
         await login(client, "viewer")
         assert (await client.post("/api/ui/admin/invites", json={})).is_success
@@ -281,7 +286,7 @@ async def test_an_admins_unused_invites_stay(app, sso):
 
 
 async def test_marks_from_while_it_was_connected_end(app, sso):
-    await change("viewer", **LINK)
+    await link("viewer")
     async with browser(app) as client, browser(app) as admin:
         assert await finish(client) == "/"
         await client.get("/api/ui/session")  # Marks this browser as known.
@@ -295,8 +300,9 @@ async def test_marks_from_while_it_was_connected_end(app, sso):
 
 @pytest.mark.parametrize("address", [HOME + "/", OTHER])
 async def test_a_new_address_disconnects_everyone_from_that_provider(app, service, saved, address):
-    await change("viewer", **LINK)
-    await change("admin", **LINK | {"oidc_provider": "another", "oidc_subject": "s-3"})
+    await link("viewer")
+    await add_provider(app, "another")
+    await link("admin", "s-3", "another")
     viewer = await user_id("viewer")
     async with session_scope() as session:
         session.add(
@@ -316,10 +322,9 @@ async def test_a_new_address_disconnects_everyone_from_that_provider(app, servic
     async with browser(app) as admin:
         await login(admin, "admin")
         assert (await admin.put(f"/api/ui/admin/providers/{saved}", json=body)).is_success
-    user = await person("viewer")
-    assert (user.oidc_provider, user.oidc_subject) == (("", "") if moved else ("home", "s-1"))
+    assert await subjects("viewer") == ({} if moved else {"home": "s-1"})
     assert await count(PendingLink) == (0 if moved else 1)
-    assert (await person("admin")).oidc_subject == "s-3"
+    assert await subjects("admin") == {"another": "s-3"}
 
 
 async def test_a_redirect_is_not_followed_with_the_secret(app, service, saved):

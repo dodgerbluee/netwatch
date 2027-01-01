@@ -90,7 +90,62 @@ def _invite_makers_and_issuers(conn: Connection) -> None:
             log.warning("db.invites.cancelled", count=count, help="Make new ones in Admin, Users.")
 
 
-STEPS: list[Callable[[Connection], None]] = [_accounts_and_sessions, _invite_makers_and_issuers]
+def _several_connections(conn: Connection) -> None:
+    """Move each account's one connection to `sso_connections`, so it can have several."""
+    columns = {str(row[1]) for row in conn.execute(text("PRAGMA table_info(users)"))}
+    if "oidc_subject" in columns:
+        _move_connections(conn)
+    conn.execute(text("DROP INDEX IF EXISTS ix_users_oidc_subject"))
+    for name in ("oidc_provider", "oidc_subject", "oidc_issuer"):
+        if name in columns:
+            conn.execute(text(f"ALTER TABLE users DROP COLUMN {name}"))
+
+
+def _move_connections(conn: Connection) -> None:
+    """Everyone keeps each provider that could sign them in. Until now that was any provider
+    with the same issuer, or the one with the recorded name while an issuer was unknown.
+    """
+    providers = conn.execute(text("SELECT id, name, issuer, issuer_url FROM oauth_providers")).all()
+    people = conn.execute(
+        text(
+            "SELECT id, oidc_provider, oidc_issuer, oidc_subject FROM users "
+            "WHERE oidc_subject != '' ORDER BY oidc_issuer = '', id"
+        )
+    ).all()
+    taken: set[tuple[int, str]] = set()
+    left_out = 0
+    for user_id, name, issuer, subject in people:
+        found = False
+        for provider in providers:
+            current = provider.issuer or provider.issuer_url.rstrip("/")
+            unsure = provider.name == name and not (issuer and provider.issuer)
+            if (issuer != current and not unsure) or (provider.id, subject) in taken:
+                continue
+            if issuer == current:
+                taken.add((int(provider.id), str(subject)))
+            conn.execute(
+                text(
+                    "INSERT OR IGNORE INTO sso_connections (user_id, provider_id, issuer, subject) "
+                    "VALUES (:user, :provider, :issuer, :subject)"
+                ),
+                {
+                    "user": user_id,
+                    "provider": provider.id,
+                    "issuer": issuer or "",
+                    "subject": subject,
+                },
+            )
+            found = True
+        left_out += not found
+    if left_out:
+        log.warning("db.connections.deleted", count=left_out, help="Their provider is gone.")
+
+
+STEPS: list[Callable[[Connection], None]] = [
+    _accounts_and_sessions,
+    _invite_makers_and_issuers,
+    _several_connections,
+]
 LATEST = len(STEPS)
 
 

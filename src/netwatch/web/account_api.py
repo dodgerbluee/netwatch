@@ -24,6 +24,7 @@ from netwatch.db.models import Avatar, Policy, User
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
 from netwatch.version import RELEASES_URL, VERSION
+from netwatch.web.frontend import fields
 from netwatch.web.pictures import picture_size
 
 log = get_logger(__name__)
@@ -114,7 +115,7 @@ def build_router(settings: Settings) -> APIRouter:
                 "email": user.email,
                 "is_admin": user.is_admin,
                 "has_password": bool(user.password_hash),
-                "sso": user.oidc_provider if user.oidc_subject else "",
+                "connections": connections_of(user),
                 "avatar": avatars.get(user.id, ""),
             },
             "signed_in_until": expires.replace(tzinfo=expires.tzinfo or UTC),
@@ -221,13 +222,15 @@ def build_router(settings: Settings) -> APIRouter:
         set_state_cookie(response, request, settings, state)
         return response
 
-    @router.delete("/account/sso")
-    async def disconnect(body: Confirmation, request: Request) -> dict[str, bool]:
+    @router.delete("/account/sso/{provider}")
+    async def disconnect(provider: str, body: Confirmation, request: Request) -> dict[str, bool]:
         user = current_user(request)
         await confirm_password(request, body.current_password)
         async with session_scope() as session:
-            forget_sso(await load_user(session, user.id))
-        log.info("oidc.disconnected", username=user.username)
+            row = await load_user(session, user.id)
+            if not disconnect_from(row, provider):
+                raise HTTPException(409, "You are not connected to that provider.")
+        log.info("oidc.disconnected", username=user.username, provider=provider)
         return {"ok": True}
 
     @router.delete("/account")
@@ -253,5 +256,20 @@ def build_router(settings: Settings) -> APIRouter:
     return router
 
 
-def forget_sso(user: User) -> None:
-    user.oidc_provider = user.oidc_issuer = user.oidc_subject = ""
+def connections_of(user: User) -> list[dict[str, Any]]:
+    """The providers that sign this person in, for the table in Account and in Users."""
+    return [
+        fields(link.provider, "name display_name enabled")
+        | fields(link, "connected_at last_used_at")
+        for link in user.connections
+        if link.provider.vouches_for(link)
+    ]
+
+
+def disconnect_from(user: User, provider: str) -> bool:
+    """Remove this one connection and leave the others. False when there is none."""
+    link = next((link for link in user.connections if link.provider.name == provider), None)
+    if link is None:
+        return False
+    user.connections.remove(link)
+    return True

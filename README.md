@@ -131,18 +131,25 @@ the HTTPS option there. Also add the proxy's own address under **Trusted proxies
 `172.18.0.2` or `172.18.0.0/16`. With several proxies in a row, add each of them. Only these, and a
 proxy on the same machine, are believed when they say in `X-Forwarded-For` who is signing in.
 Everything works without it, but then everyone behind the proxy shares one limit for wrong
-passwords, and the log names the address to add (`auth.proxy.not_trusted`). Single sign-on providers are on the same page. People connect their own
-account in **Settings → Account**; a matching name or email never connects one by itself.
+passwords, and the log names the address to add (`auth.proxy.not_trusted`).
+
+Single sign-on providers are on the same page, as many as you like. They all use the same callback
+address. People connect their own account in **Settings → Account**, to several providers if they
+want; a matching name or email never connects one by itself.
 
 When someone uses single sign-on for the first time and their username already exists, Netwatch asks
 for that account's password once and connects the two. After that, single sign-on is enough. An
-account that is disabled, has no password, or is connected to another sign-in needs an
-administrator first.
+account that is disabled, has no password, or is connected to someone else at that provider needs
+an administrator first.
 
-An administrator can disconnect someone's single sign-on in **Admin → Users**. That signs them out
-everywhere, and they sign in with their password until they connect again. The account needs a
-password first. Giving a provider a new address disconnects everyone who uses it, so first set a
-password for people who have none.
+An administrator can disconnect someone from a provider in **Admin → Users**. That signs them out
+everywhere, and they sign in with their password or another provider until they connect again. The
+account needs a password first.
+
+Removing a provider deletes everyone's connection to it. Accounts, passwords and connections to
+other providers stay, and adding the same provider again connects nobody. Netwatch asks first, and
+says how many people have no other way to sign in, so you can set a password for them. To pause a
+provider, turn it off instead. Giving a provider a new address also deletes its connections.
 
 People sign in again after at most 7 days, or after 12 hours without use. You can make both
 shorter, not longer. Settings from earlier versions that allowed more come down to these limits at
@@ -167,7 +174,7 @@ Only administrators can add, change, or delete policies. Anyone who is
 signed in can approve and block single devices.
 
 Older versions let people in when their name or email matched. An account that has no password,
-and whose single sign-on provider was removed or renamed, can no longer sign in that way. After an
+and whose single sign-on provider was removed, can no longer sign in that way. After an
 upgrade, those accounts are named in the log and marked **Cannot sign in** in **Admin → Users**.
 Set a password for each one there. If no administrator can sign in, do it from the server:
 

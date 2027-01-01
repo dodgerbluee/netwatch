@@ -18,8 +18,8 @@ from netwatch.cli import reset_password
 from netwatch.db.migrate import LATEST
 from netwatch.db.models import OAuthProvider, PendingLink, User
 from netwatch.db.session import dispose_engine, init_db, session_scope
-from tests.test_accounts import NEW_PASSWORD, finish, person, sso
-from tests.test_review import change, fresh
+from tests.test_accounts import NEW_PASSWORD, finish, person, sso, subjects
+from tests.test_review import change, fresh, link
 from tests.test_web_security import PASSWORD, app, browser, login, user_id
 
 __all__ = ["app", "sso"]
@@ -64,7 +64,7 @@ async def test_the_right_password_connects_and_later_sign_ins_just_work(app, sso
         assert "Enter its password to connect it." in page.text
         assert page.headers["cache-control"] == "no-store"
         assert await signed_in_as(client) == ""
-        assert (await person("viewer")).oidc_subject == ""
+        assert await subjects("viewer") == {}
 
         token = client.cookies["netwatch_connect"]
         [row] = await pending()
@@ -75,8 +75,13 @@ async def test_the_right_password_connects_and_later_sign_ins_just_work(app, sso
         assert "netwatch_connect" not in client.cookies
         assert await signed_in_as(client) == "viewer"
     user = await person("viewer")
-    linked = (user.oidc_provider, user.oidc_issuer, user.oidc_subject)
-    assert linked == ("home", "https://id.example.com", "s-1")
+    [made] = user.connections
+    assert (made.provider.name, made.issuer, made.subject) == (
+        "home",
+        "https://id.example.com",
+        "s-1",
+    )
+    assert made.connected_at == made.last_used_at is not None
     assert not user.is_admin  # What a provider gives new people is not for existing ones.
     assert await pending() == []
 
@@ -104,7 +109,7 @@ async def test_a_wrong_password_connects_nothing_and_can_be_corrected(app, sso):
             assert "Connect your account" in answer.text
             assert 'role="alert"' in answer.text
         assert await signed_in_as(client) == ""
-        assert (await person("admin")).oidc_subject == ""
+        assert await subjects("admin") == {}
         assert (await give(client)).headers["location"] == "/"
 
 
@@ -126,7 +131,7 @@ async def test_guesses_share_the_limit_of_the_sign_in_form(app, sso, monkeypatch
         assert (await give(client)).status_code == 429
         assert (await login(client, "admin")).status_code == 429
         assert len(checked) == ATTEMPTS_PER_ADDRESS
-        assert (await person("admin")).oidc_subject == ""
+        assert await subjects("admin") == {}
         # The owner's own browser is not locked out by them.
         assert (await login(owner, "admin")).status_code == 303
 
@@ -142,7 +147,7 @@ async def test_it_expires(app, sso):
         async with session_scope() as session:
             await session.execute(update(PendingLink).values(created_at=old))
         assert (await give(client)).headers["location"] == OVER
-        assert (await person("admin")).oidc_subject == ""
+        assert await subjects("admin") == {}
         async with session_scope() as session:
             assert await purge(session) == 1
         assert await pending() == []
@@ -181,18 +186,26 @@ async def test_cancel_forgets_it(app, sso):
         assert await pending() == []
         client.cookies.set("netwatch_connect", token, path=CONNECT)
         assert (await give(client)).headers["location"] == OVER
-        assert (await person("admin")).oidc_subject == ""
+        assert await subjects("admin") == {}
 
 
 BLOCKED = {
     "sso_name_disabled": {"is_disabled": True},
     "sso_name_no_password": {"password_hash": ""},
-    "sso_name_connected": {
-        "oidc_provider": "home",
-        "oidc_issuer": "https://id.example.com",
-        "oidc_subject": "someone-else",
-    },
+    "sso_name_connected": {},
 }
+
+
+async def block(reason):
+    if reason == "sso_name_connected":
+        await link("viewer", "someone-else")
+    else:
+        await change("viewer", **BLOCKED[reason])
+
+
+def plain(user):
+    hidden = ("_sa_instance_state", "connections")
+    return {key: value for key, value in vars(user).items() if key not in hidden}
 
 
 @pytest.mark.parametrize("auto_join", [True, False])
@@ -200,20 +213,20 @@ BLOCKED = {
 async def test_an_account_that_cannot_be_connected_says_why(app, sso, reason, auto_join):
     await provider(app, auto_register=auto_join)
     sso.username = "viewer"
-    await change("viewer", **BLOCKED[reason])
-    before = vars(await person("viewer")) | {"_sa_instance_state": None}
+    await block(reason)
+    before = plain(await person("viewer")), await subjects("viewer")
     async with browser(app) as client:
         assert await finish(client) == "/login?error=" + reason
         text = " ".join((await client.get("/login?error=" + reason)).text.split()).lower()
         assert "account with your username" in text
         assert "ask an administrator" in text
         assert await signed_in_as(client) == ""
-    assert vars(await person("viewer")) | {"_sa_instance_state": None} == before
+    assert (plain(await person("viewer")), await subjects("viewer")) == before
     assert await names() == ["admin", "viewer"]
     assert await pending() == []
 
 
-@pytest.mark.parametrize("change_to", [*BLOCKED.values(), "reset", "admin reset", "provider off"])
+@pytest.mark.parametrize("change_to", [*BLOCKED, "reset", "admin reset", "provider off"])
 async def test_what_ends_meanwhile_cannot_be_finished(app, sso, monkeypatch, change_to):
     sso.username = "viewer"
     async with browser(app) as client, browser(app) as admin:
@@ -230,11 +243,11 @@ async def test_what_ends_meanwhile_cannot_be_finished(app, sso, monkeypatch, cha
         elif change_to == "provider off":
             await provider(app, enabled=False)
         else:
-            await change("viewer", **change_to)
+            await block(change_to)
         for password in (PASSWORD, NEW_PASSWORD):
             assert (await give(client, password)).headers["location"] == OVER
         assert await signed_in_as(client) == ""
-    assert (await person("viewer")).oidc_subject != "s-1"
+    assert (await subjects("viewer")).get("home") != "s-1"
 
 
 async def test_a_change_while_the_password_is_checked_counts(app, sso, monkeypatch):
@@ -250,7 +263,7 @@ async def test_a_change_while_the_password_is_checked_counts(app, sso, monkeypat
         await finish(client)
         assert (await give(client)).headers["location"] == OVER
         assert await signed_in_as(client) == ""
-    assert (await person("admin")).oidc_subject == ""
+    assert await subjects("admin") == {}
 
 
 async def test_one_person_is_connected_to_one_account(app, sso):
@@ -262,9 +275,9 @@ async def test_one_person_is_connected_to_one_account(app, sso):
         async with session_scope() as session:
             [row] = (await session.scalars(select(PendingLink))).all()
             row.subject = "s-2"
-        await change("admin", oidc_provider="home", oidc_subject="s-2")
+        await link("admin", "s-2")
         assert (await give(two)).headers["location"] == OVER
-    assert (await person("viewer")).oidc_subject == ""
+    assert await subjects("viewer") == {}
 
 
 @pytest.mark.parametrize("auto_join", [True, False])

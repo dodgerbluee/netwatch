@@ -31,10 +31,10 @@ from netwatch.auth.passwords import AT_ONCE, WAITING, in_turn
 from netwatch.cli import reset_password
 from netwatch.config import BootSettings, Settings
 from netwatch.db import migrate
-from netwatch.db.models import Invite, OAuthProvider, OAuthState, User
+from netwatch.db.models import Invite, OAuthProvider, OAuthState, SsoConnection, User
 from netwatch.db.session import dispose_engine, init_db, session_scope
 from netwatch.web.app import create_app
-from tests.test_accounts import NEW_PASSWORD, UNIFI, finish, person, png, sso
+from tests.test_accounts import NEW_PASSWORD, UNIFI, finish, person, png, sso, subjects
 from tests.test_web_security import PASSWORD, app, browser, login, user_id
 
 __all__ = ["app", "sso"]
@@ -47,6 +47,15 @@ async def change(who, /, **values):
         await session.execute(update(User).where(User.username == who).values(**values))
 
 
+async def link(who, subject="s-1", provider="home", issuer="https://id.example.com"):
+    """Connect this account to a provider that exists, in place of any it had there."""
+    async with session_scope() as session:
+        at = await session.scalar(select(OAuthProvider.id).where(OAuthProvider.name == provider))
+        user = await session.scalar(select(User.id).where(User.username == who))
+        row = SsoConnection(user_id=user, provider_id=at, issuer=issuer, subject=subject)
+        await session.merge(row)
+
+
 def fresh(app):
     return Settings(boot=BootSettings(_env_file=None, data_dir=app.state.settings.data_dir))
 
@@ -54,8 +63,8 @@ def fresh(app):
 # ----- accounts without a way in ----------------------------------------------
 
 
-async def test_an_account_from_a_removed_provider_is_reported_and_not_matched_by_name(app, sso):
-    await change("viewer", password_hash="", oidc_provider="old", oidc_subject="s-9")
+async def test_an_account_without_a_way_in_is_reported_and_not_matched_by_name(app, sso):
+    await change("viewer", password_hash="")
     sso.username = "viewer"
     async with browser(app) as client:
         assert await finish(client) == "/login?error=sso_name_no_password"
@@ -80,12 +89,12 @@ async def test_the_last_admin_rule_counts_only_admins_who_can_sign_in(app, sso):
         demote = {"username": "admin"}
         url = f"/api/ui/admin/users/{me}"
         # An admin with neither a password nor a provider does not count.
-        await change("viewer", is_admin=True, password_hash="", oidc_subject="s-2")
+        await change("viewer", is_admin=True, password_hash="")
         assert (await client.put(url, json=demote)).status_code == 409
         assert (await client.delete(url)).status_code == 409
         # One with a working provider does, and then that provider has to stay.
-        await change("viewer", oidc_provider="home")
-        await change("admin", password_hash="", oidc_provider="gone", oidc_subject="s-3")
+        await link("viewer", "s-2")
+        await change("admin", password_hash="")
         async with session_scope() as session:
             provider = await session.scalar(select(OAuthProvider.id))
         where = f"/api/ui/admin/providers/{provider}"
@@ -619,7 +628,7 @@ async def test_an_unfinished_connection_ends_with_the_sessions(app, sso):
         body = {"username": "viewer", "password": NEW_PASSWORD, "current_password": PASSWORD}
         assert (await admin.put(where, json=body)).is_success
         await client.get("/auth/oidc/callback?code=c&state=st")
-        assert (await person("viewer")).oidc_subject == ""
+        assert await subjects("viewer") == {}
 
 
 async def test_invites_without_a_maker_are_cancelled_by_the_upgrade(app):
@@ -659,8 +668,8 @@ async def test_only_one_first_account_is_made_when_two_people_race(tmp_path):
 
 async def test_can_sign_in_means_the_exact_issuer(app, sso):
     sso.issuer = "https://id.example.com/o/two"
-    viewer = {"oidc_provider": "home", "oidc_subject": "s-1", "password_hash": ""}
-    await change("viewer", **viewer, oidc_issuer="https://id.example.com/o/one", is_admin=True)
+    await change("viewer", password_hash="", is_admin=True)
+    await link("viewer", issuer="https://id.example.com/o/one")
 
     async def ways(client):
         users = (await client.get("/api/ui/admin/users")).json()
@@ -674,7 +683,7 @@ async def test_can_sign_in_means_the_exact_issuer(app, sso):
         where = f"/api/ui/admin/users/{await user_id('admin')}"
         assert (await admin.put(where, json={"username": "admin"})).status_code == 409
         # The issuer a provider really reports is kept, even when the typed address differs.
-        await change("viewer", oidc_issuer="")
+        await link("viewer", issuer="")
         assert await finish(guest) == "/"
         assert (await ways(admin))["viewer"] is True
         await registry.reload(app.state.settings.secret_box)
@@ -682,7 +691,7 @@ async def test_can_sign_in_means_the_exact_issuer(app, sso):
 
 
 async def test_a_new_provider_with_an_old_name_does_not_inherit_its_people(app, sso):
-    await change("viewer", oidc_provider="home", oidc_subject="s-1", oidc_issuer="")
+    await link("viewer", issuer="")
     async with browser(app) as admin, browser(app) as guest:
         await login(admin, "admin")
         [old] = (await admin.get("/api/ui/admin/sign-in")).json()["providers"]
@@ -763,8 +772,8 @@ async def test_odd_files_among_the_copies_are_skipped(app, tmp_path):
 
 
 async def test_a_stolen_session_without_a_password_proves_nothing(app, sso, monkeypatch):
-    me = {"password_hash": "", "oidc_provider": "home", "oidc_subject": "s-1", "email": "odd"}
-    await change("viewer", **me)  # No issuer yet, as after an upgrade.
+    await change("viewer", password_hash="", email="odd")
+    await link("viewer", issuer="")  # No issuer yet, as after an upgrade.
     async with browser(app) as client:
         assert await finish(client) == "/"  # Signing in still works, the first time included.
         assert await finish(client) == "/"
@@ -781,7 +790,7 @@ async def test_a_stolen_session_without_a_password_proves_nothing(app, sso, monk
         for guess in ({}, {"current_password": ""}, {"current_password": "x"}):
             for refused in (
                 client.post(url + "/sso/home", json=guess),
-                client.request("DELETE", url + "/sso", json=guess),
+                client.request("DELETE", url + "/sso/home", json=guess),
                 client.request("DELETE", url, json=guess),
                 client.put(url + "/profile", json=same | {"username": "mine"} | guess),
                 client.put(url + "/profile", json=same | {"email": "me@example.com"} | guess),
@@ -818,14 +827,14 @@ async def test_a_stolen_session_without_a_password_proves_nothing(app, sso, monk
         assert (await client.put(url + "/avatar", content=png(256, 256))).is_success
     now = await person("viewer")
     assert (now.username, now.email, now.display_name) == ("viewer", "odd", "Jamie")
-    assert (now.oidc_subject, now.password_hash) == ("s-1", "")
+    assert (await subjects("viewer"), now.password_hash) == ({"home": "s-1"}, "")
 
 
 @pytest.mark.parametrize("way", ["another admin", "reset-password"])
 async def test_an_admin_without_a_password_can_get_one(app, sso, monkeypatch, way):
     await change("viewer", is_admin=True)
-    me = {"password_hash": "", "oidc_provider": "home", "oidc_subject": "s-1"}
-    await change("admin", **me)
+    await change("admin", password_hash="")
+    await link("admin")
     if way == "another admin":
         async with browser(app) as other:
             await login(other, "viewer")
@@ -839,6 +848,6 @@ async def test_an_admin_without_a_password_can_get_one(app, sso, monkeypatch, wa
     async with browser(app) as client:
         assert await finish(client) == "/"  # Single sign-on stays connected.
         body = {"current_password": NEW_PASSWORD}
-        assert (await client.request("DELETE", "/api/ui/account/sso", json=body)).is_success
+        assert (await client.request("DELETE", "/api/ui/account/sso/home", json=body)).is_success
         assert (await client.post("/api/ui/account/sso/home", json=body)).is_success
     assert (await person("admin")).is_admin

@@ -10,6 +10,7 @@ import secrets
 import time
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from typing import Any
 from urllib.parse import quote, urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
@@ -269,11 +270,15 @@ def forget_attempt(counted: Counted) -> None:
 def _device_mark(settings: Settings, device: str, expires: str, user: User) -> str:
     """Signs the id, which nobody chooses, never the name. JSON keeps the parts apart.
     A new password has a new hash, which ends every older mark, and disconnecting single
-    sign-on ends the marks given while it was connected.
+    sign-on ends the marks given while it was connected, also when it is connected again.
     """
     key = settings.auth.cookie_secret.encode()
-    parts = ["known device", device, expires, user.id, user.password_hash]
-    signed = json.dumps([*parts, user.oidc_subject] if user.oidc_subject else parts)
+    parts: list[Any] = ["known device", device, expires, user.id, user.password_hash]
+    for link in user.connections:
+        # Connections from before dates were recorded have none.
+        since = link.connected_at and link.connected_at.replace(tzinfo=None).isoformat()
+        parts.append([link.provider_id, link.subject, since])
+    signed = json.dumps(parts)
     return hmac.new(key, signed.encode(), hashlib.sha256).hexdigest()
 
 
