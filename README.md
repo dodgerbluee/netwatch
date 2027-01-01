@@ -130,6 +130,11 @@ for that account's password once and connects the two. After that, single sign-o
 account that is disabled, has no password, or is connected to another sign-in needs an
 administrator first.
 
+An administrator can disconnect someone's single sign-on in **Admin → Users**. That signs them out
+everywhere, and they sign in with their password until they connect again. The account needs a
+password first. Giving a provider a new address disconnects everyone who uses it, so first set a
+password for people who have none.
+
 To add someone, use **Admin → Users → Add user**, or **Invite** for a link that works once and
 expires after 7 days. It also stops working when the person who made it is no longer an
 administrator or gets a new password.

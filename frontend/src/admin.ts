@@ -1,4 +1,4 @@
-import { Component, OnDestroy, computed, inject, input, signal } from '@angular/core';
+import { Component, Injector, OnDestroy, afterNextRender, computed, inject, input, signal, viewChild } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { Api, messageOf } from './api';
 import { copy, currentTab, values } from './settings';
@@ -72,16 +72,19 @@ class Loader<T> {
   template: `
     @if (user().has_password) {
       <label>Your current password<input type="password" name="current_password" required autocomplete="current-password" aria-describedby="own-password-hint"></label>
-      <small id="own-password-hint">{{ why() }} needs your own password.</small>
+      <small id="own-password-hint">Needed to {{ purpose() }}</small>
     } @else {
-      <p class="message bad" role="status">{{ why() }} needs your own password, and you have none. Ask another administrator to set one under Admin > Users. On the server, netwatch reset-password {{ user().username }} does the same.</p>
+      <p class="message bad" role="status">You need your own password to {{ purpose() }}, and you have none. Ask another administrator to set one under Admin > Users. On the server, netwatch reset-password {{ user().username }} does the same.</p>
     }`,
 })
 export class OwnPassword {
   private readonly api = inject(Api);
-  readonly why = input.required<string>();
+  /** What it is for, such as "add a provider". */
+  readonly purpose = input.required<string>();
   readonly user = computed(() => this.api.session()!.user);
 }
+
+const WORKS = 'It works';
 
 /** What is in the form that an event came from. */
 const typed = (event: Event) => new FormData((event.target as HTMLInputElement).form!);
@@ -121,7 +124,7 @@ const typed = (event: Event) => new FormData((event.target as HTMLInputElement).
         [run]="createInvite" (input)="check($event)" (dismiss)="inviting.set('')">
         <label>Who is it for? (optional)<input name="note" maxlength="128" autocomplete="off"></label>
         <label class="check"><input type="checkbox" name="is_admin">Instance admin</label>
-        @if (proof(); as why) { <nw-own-password [why]="why" /> }
+        @if (proof(); as purpose) { <nw-own-password [purpose]="purpose" /> }
       </nw-modal>
     } @else if (inviting()) {
       <nw-modal heading="Your invite link" description="Copy it now. It is not shown again. It works once and expires after 7 days." action="Copy link"
@@ -136,7 +139,7 @@ const typed = (event: Event) => new FormData((event.target as HTMLInputElement).
     @if (adding() || editing()) {
       @let person = editing();
       @let own = person?.id === me();
-      <nw-modal [heading]="person ? 'Edit ' + nameOf(person) : 'Add user'" [action]="person ? 'Save' : 'Add user'" [run]="save" (input)="check($event)" (done)="saved()" (dismiss)="close()">
+      <nw-modal #personForm [heading]="person ? 'Edit ' + nameOf(person) : 'Add user'" [action]="person ? 'Save' : 'Add user'" [run]="save" (input)="check($event)" (done)="saved()" (dismiss)="close()">
         @if (person && !person.can_sign_in) {
           <p class="message bad">No password, and no single sign-on that works. Set a password so this person can sign in.</p>
         }
@@ -153,10 +156,19 @@ const typed = (event: Event) => new FormData((event.target as HTMLInputElement).
         @if (person && !own) {
           <label class="check"><input type="checkbox" name="is_disabled" [checked]="person.is_disabled">Disabled</label>
           <small>A disabled person is signed out and cannot sign in.</small>
+          @if (person.sso) {
+            <nw-row heading="Single sign-on" badge="Connected" tone="good" [detail]="person.has_password ? 'They can also sign in with their password' : passwordFirst">
+              <button type="button" aria-label="Disconnect single sign-on" [disabled]="!person.has_password" (click)="disconnecting.set(person)">Disconnect</button></nw-row>
+          }
         }
-        @if (proof(); as why) { <nw-own-password [why]="why" /> }
+        @if (proof(); as purpose) { <nw-own-password [purpose]="purpose" /> }
         @if (person && !own) { <button extra type="button" class="quiet destructive" (click)="deleting.set(person)">Delete user</button> }
       </nw-modal>
+    }
+    @if (disconnecting(); as person) {
+      <nw-confirm [heading]="'Disconnect single sign-on for ' + nameOf(person) + '?'"
+        description="They are signed out and sign in with their password. They can connect again with that password. To keep someone out, disable the account instead."
+        action="Disconnect" [run]="disconnect" (done)="disconnected(person)" (dismiss)="disconnecting.set(null)" />
     }
     @if (deleting(); as person) {
       <nw-confirm [heading]="'Delete ' + nameOf(person) + '?'" [description]="'This cannot be undone. To keep the account but stop them signing in, disable it instead.' + (person.is_admin ? ' Their unused invites stop working. If they know the debug key, replace it in Settings.' : '')"
@@ -175,8 +187,8 @@ export class UsersTab {
   check(event: Event): void {
     const data = typed(event);
     const person = this.editing();
-    this.proof.set(data.has('is_admin') && !person?.is_admin ? 'Making an admin'
-      : person && data.get('password') ? "Changing someone's password" : '');
+    this.proof.set(data.has('is_admin') && !person?.is_admin ? 'make someone an admin'
+      : person && data.get('password') ? "set someone's password" : '');
   }
   readonly createInvite = async (data: FormData) => {
     this.inviting.set((await this.api.send<{ url: string }>('POST', '/api/ui/admin/invites', values(data, [], ['is_admin']))).url);
@@ -189,6 +201,9 @@ export class UsersTab {
   readonly adding = signal(false);
   readonly editing = signal<Person | null>(null);
   readonly deleting = signal<Person | null>(null);
+  readonly disconnecting = signal<Person | null>(null);
+  private readonly injector = inject(Injector);
+  private readonly personForm = viewChild<Modal>('personForm');
   readonly nameOf = (person: Person) => person.display_name || person.username;
 
   readonly save = (data: FormData) => {
@@ -199,10 +214,24 @@ export class UsersTab {
   };
   readonly remove = () => this.api.send('DELETE', '/api/ui/admin/users/' + this.deleting()!.id);
 
+  readonly passwordFirst = "Set a password first, or they can't get in";
+  readonly disconnect = () => this.api.send('DELETE', `/api/ui/admin/users/${this.disconnecting()!.id}/sso`);
+
+  /** The form stays open, with what was typed in it. */
+  disconnected(person: Person): void {
+    this.disconnecting.set(null);
+    this.editing.set({ ...person, sso: '' });
+    this.toasts.show('Single sign-on is disconnected');
+    void this.people.load();
+    // The button that had the focus is gone.
+    afterNextRender(() => this.personForm()?.focusFirst(), { injector: this.injector });
+  }
+
   close(): void {
     this.adding.set(false);
     this.editing.set(null);
     this.deleting.set(null);
+    this.disconnecting.set(null);
   }
 
   saved(message = 'Saved.'): void {
@@ -213,9 +242,40 @@ export class UsersTab {
   }
 }
 
+/** Where the provider sends people back to, shown whole with a button to copy it. */
+@Component({
+  selector: 'nw-callback-address',
+  host: { class: 'field callback' },
+  template: `
+    <strong>Callback address</strong>
+    <code>{{ address() }}</code>
+    <button type="button" class="primary" aria-label="Copy callback address" (click)="copy()">
+      <span [class]="'icon ' + (result() === 'copied' ? 'check' : 'copy')" aria-hidden="true"></span>{{ result() === 'copied' ? 'Copied' : 'Copy' }}</button>
+    <small role="status" [class]="result() === 'failed' ? 'bad' : 'sr-only'">{{
+      result() === 'copied' ? 'Callback address copied' : result() === 'failed' ? 'Could not copy. Select the address and copy it yourself.' : '' }}</small>`,
+})
+export class CallbackAddress implements OnDestroy {
+  readonly address = input.required<string>();
+  readonly result = signal<'' | 'copied' | 'failed'>('');
+  private timer?: ReturnType<typeof setTimeout>;
+
+  async copy(): Promise<void> {
+    clearTimeout(this.timer);
+    try {
+      await copy(this.address());
+      this.result.set('copied');
+      this.timer = setTimeout(() => this.result.set(''), 2000);
+    } catch {
+      this.result.set('failed');
+    }
+  }
+
+  ngOnDestroy(): void { clearTimeout(this.timer); }
+}
+
 @Component({
   selector: 'nw-sign-in',
-  imports: [Confirm, Modal, OwnPassword, Row],
+  imports: [CallbackAddress, Confirm, Modal, OwnPassword, Row],
   template: `
     @if (data.error()) { <p class="message bad" role="alert">{{ data.error() }}</p><button type="button" (click)="data.load()">Retry</button> }
     @if (data.value(); as data) {
@@ -225,16 +285,16 @@ export class UsersTab {
           <button type="button" aria-label="Edit sessions" (click)="sessions.set(true)">Edit</button></nw-row>
       </section>
       <section class="panel section" aria-labelledby="sso">
-        <div class="section-heading"><h2 id="sso">Single sign-on</h2><button type="button" (click)="proof.set(true); adding.set(true)">Add provider</button></div>
+        <div class="section-heading"><h2 id="sso">Single sign-on</h2><button type="button" (click)="open(null)">Add provider</button></div>
         @for (provider of data.providers; track provider.id) {
-          <nw-row [heading]="provider.display_name" [badge]="provider.needs_secret ? 'Needs its secret' : provider.enabled ? 'On' : 'Off'" [tone]="provider.needs_secret ? 'bad' : provider.enabled ? 'good' : ''"
-            [detail]="provider.needs_secret ? 'The saved client secret cannot be read, so nobody can sign in this way. Edit it and enter the secret again.' : provider.issuer_url">
-            <button type="button" [attr.aria-label]="'Test ' + provider.display_name" [disabled]="testing()" (click)="test(provider)">Test</button>
-            <button type="button" [attr.aria-label]="'Edit ' + provider.display_name" (click)="proof.set(false); editing.set(provider)">Edit</button>
+          <nw-row [heading]="provider.display_name" [badge]="provider.needs_secret ? 'Error' : provider.enabled ? 'On' : 'Off'" [tone]="provider.needs_secret ? 'bad' : provider.enabled ? 'good' : ''"
+            [detail]="provider.issuer_url + '\n' + about(provider)">
+            <button type="button" [attr.aria-label]="'Test ' + provider.display_name" [disabled]="testing() !== null" (click)="test(provider)">{{ testing() === provider.id ? 'Testing…' : 'Test' }}</button>
+            <button type="button" [attr.aria-label]="'Edit ' + provider.display_name" (click)="open(provider)">Edit</button>
             <button type="button" class="quiet destructive" [attr.aria-label]="'Remove ' + provider.display_name" (click)="removing.set(provider)">Remove</button>
           </nw-row>
-        } @empty { <p class="muted">No providers yet. Any OpenID Connect service works.</p> }
-        <nw-row heading="Callback address" [detail]="data.callback_url"><button type="button" aria-label="Copy callback address" (click)="copy(data.callback_url)">Copy</button></nw-row>
+        } @empty { <p class="muted">Add an OpenID Connect provider, such as Authentik, Keycloak or Okta, so people can sign in with it.</p> }
+        <nw-row heading="Callback address" [detail]="'Enter it at your provider: ' + data.callback_url"><button type="button" aria-label="Copy callback address" (click)="copy(data.callback_url)">Copy</button></nw-row>
       </section>
       @if (sessions()) {
         <nw-modal heading="Edit sessions" [run]="saveSessions" (done)="saved()" (dismiss)="close()">
@@ -252,23 +312,48 @@ export class UsersTab {
     } @else if (!data.error()) { <p class="muted" role="status">Loading sign-in settings…</p> }
     @if (adding() || editing()) {
       @let provider = editing();
-      <nw-modal #modal [heading]="provider ? 'Edit ' + provider.display_name : 'Add provider'" [action]="provider ? 'Save' : 'Add provider'" [run]="save" (input)="check($event)" (done)="saved()" (dismiss)="close()">
-        <label>Name on the button<input name="display_name" [value]="provider?.display_name ?? ''" required maxlength="128"></label>
-        <label>Issuer address<input type="url" name="issuer_url" [value]="provider?.issuer_url ?? ''" required maxlength="512" placeholder="https://id.example.com"></label>
-        <label>Client ID<input name="client_id" [value]="provider?.client_id ?? ''" required maxlength="255" autocomplete="off"></label>
-        <label>Client secret<input type="password" name="client_secret" [required]="!provider || provider.needs_secret" autocomplete="off" aria-describedby="client-hint"></label>
-        <small id="client-hint">{{ provider?.needs_secret ? 'The saved secret cannot be read. Enter it again.' : provider ? 'Saved. Leave blank to keep it. A new address needs it again.' : 'Stored encrypted and never shown again.' }}</small>
-        <label>Scopes<input name="scopes" [value]="provider?.scopes ?? 'openid,profile,email'" required></label>
-        <label class="check"><input type="checkbox" name="enabled" [checked]="provider?.enabled ?? true">Show on the sign-in page</label>
-        <label class="check"><input type="checkbox" name="auto_register" [checked]="provider?.auto_register">Create accounts for new people</label>
-        <label class="check"><input type="checkbox" name="default_admin" [checked]="provider?.default_admin">Make those people admins</label>
-        @if (proof()) { <nw-own-password why="Changing how people sign in" /> }
-        <button extra type="button" (click)="modal.attempt('try', tryForm)">{{ modal.busy() === 'try' ? 'Testing…' : 'Test' }}</button>
+      <nw-modal #modal size="wide" [heading]="provider ? 'Edit ' + provider.display_name : 'Add provider'" description="A sign-in service that speaks OpenID Connect."
+        [action]="provider ? 'Save provider' : 'Add provider'" testHint="Tries these settings without saving" [run]="save" (input)="check($event)" (done)="saved('Provider saved')" (dismiss)="close()">
+        <div class="steps">
+          <section class="step filled" aria-labelledby="step-1">
+            <header><span class="step-number" aria-hidden="true">1</span><div><h3 id="step-1">Set up at your provider</h3>
+              <p>{{ provider ? 'The app there needs this address' : 'Create an app there with this address' }}</p></div></header>
+            <nw-callback-address [address]="data.value()?.callback_url ?? ''" />
+            <div class="field"><label>Scopes<input name="scopes" [value]="provider?.scopes ?? 'openid,profile,email'" required autocomplete="off" aria-describedby="scopes-hint"></label>
+              <small id="scopes-hint">Separated by commas</small></div>
+          </section>
+          <section class="step" aria-labelledby="step-2">
+            <header><span class="step-number" aria-hidden="true">2</span><div><h3 id="step-2">Bring back from your provider</h3>
+              <p>It shows these once the app exists</p></div></header>
+            <div class="field"><label>Address<input type="url" name="issuer_url" [value]="provider?.issuer_url ?? ''" required maxlength="512" placeholder="https://auth.example.com/application/o/netwatch/" autocomplete="off" aria-describedby="issuer-hint"></label>
+              <small id="issuer-hint">{{ provider ? 'The issuer URL. A new one needs the client secret again, and everyone connects again with their password.' : 'The issuer URL from your provider' }}</small></div>
+            <div class="field"><label>Client ID<input name="client_id" [value]="provider?.client_id ?? ''" required maxlength="255" autocomplete="off"></label></div>
+            <div class="field"><label>Client secret<input type="password" name="client_secret" [required]="!provider || provider.needs_secret" autocomplete="off" [attr.aria-describedby]="provider ? 'client-hint' : null"></label>
+              @if (provider) { <small id="client-hint">{{ provider.needs_secret ? unreadable : 'Saved. Leave blank to keep it.' }}</small> }</div>
+          </section>
+        </div>
+        <section class="step last" aria-labelledby="step-3">
+          <header><span class="step-number" aria-hidden="true">3</span><h3 id="step-3">Finish here</h3></header>
+          <div class="step-columns">
+            <div class="field"><label>Name on the button<input name="display_name" [value]="provider?.display_name ?? ''" required maxlength="128" placeholder="Home login" autocomplete="off"></label></div>
+            @if (proof() === 'client') { <div class="field"><nw-own-password [purpose]="purpose()" /></div> }
+          </div>
+          <div class="step-columns switches">
+            <nw-row heading="Create accounts" detail="Anyone your provider lets in gets an account">
+              <input type="checkbox" role="switch" class="switch" name="auto_register" aria-label="Create accounts" [checked]="provider?.auto_register"></nw-row>
+            <nw-row heading="Make those people admins" detail="All accounts made this way">
+              <input type="checkbox" role="switch" class="switch" name="default_admin" aria-label="Make those people admins" [checked]="provider?.default_admin"></nw-row>
+            <nw-row heading="On" detail="Show it on the sign-in page">
+              <input type="checkbox" role="switch" class="switch" name="enabled" aria-label="On" [checked]="provider?.enabled ?? true"></nw-row>
+          </div>
+          @if (proof() === 'switch') { <div class="field"><nw-own-password [purpose]="purpose()" /></div> }
+        </section>
+        <button extra type="button" [disabled]="!address()" (click)="modal.attempt('try', tryForm)">Test</button>
       </nw-modal>
     }
     @if (removing(); as provider) {
-      <nw-confirm [heading]="'Remove ' + provider.display_name + '?'" description="People who only sign in this way need a password first. Set one under Users."
-        action="Remove" [run]="remove" (done)="saved()" (dismiss)="close()" />
+      <nw-confirm [heading]="'Remove ' + provider.display_name + '?'" description="People who sign in with it need a password instead, which you can set in Users. Their accounts stay. To pause it, turn it off in Edit."
+        action="Remove provider" [run]="remove" (done)="saved(provider.display_name + ' was removed')" (dismiss)="close()" />
     }`,
 })
 export class SignInTab {
@@ -279,7 +364,10 @@ export class SignInTab {
   readonly adding = signal(false);
   readonly editing = signal<Provider | null>(null);
   readonly removing = signal<Provider | null>(null);
-  readonly testing = signal(false);
+  readonly testing = signal<number | null>(null);
+  readonly unreadable = "The saved one can't be read any more. Enter it again.";
+  readonly about = (provider: Provider) => provider.needs_secret ? "Its client secret can't be read any more. Press Edit and enter it again."
+    : provider.auto_register ? 'New people get an account the first time they sign in' : 'New people need an account first';
   readonly sameSite = [['lax', 'Only when following a link (usual)'], ['strict', 'Never'], ['none', 'Always (needs HTTPS)']];
 
   close(): void {
@@ -289,22 +377,41 @@ export class SignInTab {
     this.removing.set(null);
   }
 
-  saved(): void {
+  saved(message = 'Saved.'): void {
     this.close();
-    this.toasts.show('Saved.');
+    this.toasts.show(message);
     void this.data.load();
   }
 
-  /** Whether the open form lets someone new in. The server decides again. */
-  readonly proof = signal(false);
+  /** What the open form says the address is. There is nothing to test without one. */
+  readonly address = signal('');
+
+  open(provider: Provider | null): void {
+    this.address.set(provider?.issuer_url ?? '');
+    this.proof.set(provider ? '' : 'client');
+    this.purpose.set('add a provider');
+    if (provider) this.editing.set(provider);
+    else this.adding.set(true);
+  }
+
+  /** What in the open form lets someone new in, and so where it asks for a password. The server decides again. */
+  readonly proof = signal<'' | 'client' | 'switch'>('');
+  /** What the password is for. */
+  readonly purpose = signal('');
   check(event: Event): void {
     const data = typed(event);
     const old = this.editing();
     const address = (value: unknown) => String(value).trim().replace(/\/+$/, '');
+    this.address.set(String(data.get('issuer_url')).trim());
     const admins = data.has('default_admin');
-    this.proof.set(!old || address(data.get('issuer_url')) !== address(old.issuer_url) || String(data.get('client_id')).trim() !== old.client_id
-      || !!data.get('client_secret') || data.has('enabled') && !old.enabled
+    const client = !old || address(data.get('issuer_url')) !== address(old.issuer_url) || String(data.get('client_id')).trim() !== old.client_id
+      || !!data.get('client_secret');
+    const turnsOn = !!old && data.has('enabled') && !old.enabled;
+    const switches = !!old && (turnsOn
       || admins !== old.default_admin || admins && data.has('auto_register') !== old.auto_register);
+    this.purpose.set(!old ? 'add a provider' : client ? 'change where people sign in' : turnsOn ? 'turn a provider on' : 'change who becomes an admin');
+    // Once asked it stays where it is, so a password already typed is not lost.
+    this.proof.update(asked => !client && !switches ? '' : asked || (client ? 'client' : 'switch'));
   }
 
   readonly saveSessions = (data: FormData) => {
@@ -318,22 +425,30 @@ export class SignInTab {
   readonly save = (data: FormData) => this.api.send(this.editing() ? 'PUT' : 'POST',
     '/api/ui/admin/providers' + (this.editing() ? '/' + this.editing()!.id : ''), values(data, [], ['enabled', 'auto_register', 'default_admin']));
   readonly remove = () => this.api.send('DELETE', '/api/ui/admin/providers/' + this.removing()!.id);
-  readonly tryForm = (data: FormData) => this.ask(String(data.get('issuer_url')));
+  readonly tryForm = (data: FormData) => this.ask({
+    id: this.editing()?.id, issuer_url: data.get('issuer_url'), client_id: data.get('client_id'), client_secret: data.get('client_secret'),
+  });
 
-  private async ask(issuer_url: string): Promise<string> {
-    return (await this.api.send<{ message: string }>('POST', '/api/ui/admin/providers/test', { issuer_url })).message;
+  /** What a test found. It throws what does not work. Only an id tests what is saved. */
+  private async ask(settings: object): Promise<string> {
+    const { works, reason } = await this.api.send<{ works: boolean | null; reason: string }>('POST', '/api/ui/admin/providers/test', settings);
+    if (works === false) throw new Error(reason);
+    return works ? WORKS : reason;
   }
 
   async test(provider: Provider): Promise<void> {
-    this.testing.set(true);
-    try { this.toasts.show(`${provider.display_name}: ${await this.ask(provider.issuer_url)}`); }
+    this.testing.set(provider.id);
+    try {
+      const found = await this.ask({ id: provider.id });
+      this.toasts.show(provider.display_name + (found === WORKS ? ' works' : ': ' + found));
+    }
     catch (error) { this.toasts.show(`${provider.display_name}: ${messageOf(error)}`, true); }
-    finally { this.testing.set(false); }
+    finally { this.testing.set(null); }
   }
 
   async copy(value: string): Promise<void> {
-    try { await copy(value); this.toasts.show('Copied.'); }
-    catch (error) { this.toasts.show(messageOf(error), true); }
+    try { await copy(value); this.toasts.show('Callback address copied'); }
+    catch { this.toasts.show('Could not copy. Select the address and copy it yourself.', true); }
   }
 }
 
@@ -403,7 +518,7 @@ export class LogsTab implements OnDestroy {
         action="Import and replace" busyAction="Importing…" [danger]="true" [run]="run" (done)="leave()" (dismiss)="importing.set(false)">
         <label>Database file<input type="file" name="snapshot" accept=".db,.sqlite,.sqlite3" required></label>
         <label>Type REPLACE to confirm<input name="confirm" required autocomplete="off"></label>
-        <nw-own-password why="Replacing everyone's accounts" />
+        <nw-own-password purpose="replace everyone's accounts" />
       </nw-modal>
     }`,
 })

@@ -10,9 +10,10 @@ from urllib.parse import urlencode
 import uvicorn
 from authlib.jose import JsonWebKey, jwt
 from fastapi import FastAPI, Form, HTTPException
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 CLIENT = "netwatch"
+SECRET = "invented-secret"  # noqa: S105
 
 
 def build(issuer: str) -> FastAPI:
@@ -54,7 +55,16 @@ def build(issuer: str) -> FastAPI:
         return RedirectResponse(f"{redirect_uri}?{urlencode({'code': code, 'state': state})}")
 
     @app.post("/token")
-    def token(code: str = Form(), code_verifier: str = Form()) -> dict[str, object]:
+    def token(
+        code: str = Form(),
+        code_verifier: str = Form(),
+        client_id: str = Form(),
+        client_secret: str = Form(),
+    ) -> Response:
+        if (client_id, client_secret) != (CLIENT, SECRET):
+            return JSONResponse({"error": "invalid_client"}, 401)
+        if code not in started:
+            return JSONResponse({"error": "invalid_grant"}, 400)
         claims = started.pop(code)
         digest = hashlib.sha256(code_verifier.encode()).digest()
         if base64.urlsafe_b64encode(digest).rstrip(b"=").decode() != claims.pop("challenge"):
@@ -62,7 +72,7 @@ def build(issuer: str) -> FastAPI:
         now = int(time.time())
         payload = claims | {"iss": issuer, "aud": CLIENT, "iat": now, "exp": now + 60}
         signed = jwt.encode({"alg": "RS256", "kid": "invented"}, payload, key).decode()
-        return {"access_token": "unused", "token_type": "Bearer", "id_token": signed}
+        return JSONResponse({"access_token": "unused", "token_type": "Bearer", "id_token": signed})
 
     return app
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import secrets
 from dataclasses import dataclass
 from typing import Any
@@ -27,6 +28,7 @@ from authlib.jose.errors import JoseError
 from netwatch.auth.oidc.discovery import Discovery, fetch_discovery
 from netwatch.db.models import OAuthProvider as OAuthProviderRow
 from netwatch.db.models import OAuthProviderKind
+from netwatch.health import describe
 from netwatch.logging import get_logger
 
 log = get_logger(__name__)
@@ -57,6 +59,13 @@ class OIDCError(RuntimeError):
     pass
 
 
+@dataclass(slots=True)
+class ProviderCheck:
+    # None when the address answers, but the client ID and secret could not be checked.
+    works: bool | None
+    reason: str = ""
+
+
 class BaseOIDCProvider:
     """One configured IdP. Instantiated by the registry from a DB row."""
 
@@ -68,9 +77,9 @@ class BaseOIDCProvider:
         self.client_id = row.client_id
         self.client_secret = row.client_secret
         self.issuer_url = row.issuer_url
-        self.scopes = [s.strip() for s in (row.scopes or "").split(",") if s.strip()] or [
-            "openid", "profile", "email",
-        ]
+        scopes = [s.strip() for s in (row.scopes or "").split(",") if s.strip()]
+        # Without `openid` the service sends no ID token, and nobody can sign in without one.
+        self.scopes = list(dict.fromkeys(["openid", *(scopes or ["profile", "email"])]))
         self.auto_register = row.auto_register
         self.default_admin = row.default_admin
 
@@ -122,9 +131,22 @@ class BaseOIDCProvider:
         redirect_uri: str,
         code_verifier: str,
     ) -> dict[str, Any]:
+        resp = await self._redeem(code=code, redirect_uri=redirect_uri, code_verifier=code_verifier)
+        if resp.status_code != 200:
+            log.warning(
+                "oidc.token.bad_response",
+                provider=self.name,
+                status=resp.status_code,
+                body=resp.text[:200],
+            )
+            raise OIDCError(f"token endpoint returned {resp.status_code}")
+        return resp.json()
+
+    async def _redeem(self, *, code: str, redirect_uri: str, code_verifier: str) -> httpx.Response:
         disc = await self._discovery()
-        async with httpx.AsyncClient(timeout=10) as client:
-            resp = await client.post(
+        # A redirect would take the secret to another address.
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+            return await client.post(
                 disc.token_endpoint,
                 data={
                     "grant_type": "authorization_code",
@@ -136,15 +158,62 @@ class BaseOIDCProvider:
                 },
                 headers={"Accept": "application/json"},
             )
-        if resp.status_code != 200:
-            log.warning(
-                "oidc.token.bad_response",
-                provider=self.name,
-                status=resp.status_code,
-                body=resp.text[:200],
+
+    async def check(self, *, redirect_uri: str) -> ProviderCheck:
+        """Try the settings without anyone signing in.
+
+        A made-up code shows whether the service knows the client: it checks the client first,
+        so only a complaint about the code means that the rest is right.
+        """
+        try:
+            await self._discovery()
+        except Exception as exc:
+            # What is not JSON, or not an object, may be any page. Do not quote it.
+            other_page = isinstance(exc, (json.JSONDecodeError, UnicodeDecodeError, TypeError))
+            why = "It has no OpenID Connect settings." if other_page else describe(exc)
+            return ProviderCheck(False, f"The address does not work. {why}")
+        if not self.client_id or not self.client_secret:
+            return ProviderCheck(
+                None, "The address works. Enter the client ID and secret to check those too."
             )
-            raise OIDCError(f"token endpoint returned {resp.status_code}")
-        return resp.json()
+        try:
+            resp = await self._redeem(
+                code="netwatch-test",
+                redirect_uri=redirect_uri,
+                code_verifier=secrets.token_urlsafe(48),
+            )
+        except Exception as exc:
+            return ProviderCheck(False, f"The sign-in address did not answer. {describe(exc)}")
+        try:
+            answer = resp.json()
+        except ValueError:
+            answer = None
+        answer = answer if isinstance(answer, dict) else {}
+        error = str(answer.get("error") or "")
+        if error == "invalid_grant":
+            return ProviderCheck(True)
+        if error in ("invalid_client", "unauthorized_client") or resp.status_code == 401:
+            detail = str(answer.get("error_description") or error or "HTTP 401")[:200]
+            return ProviderCheck(
+                False, f"The provider does not accept this client ID and secret ({detail})"
+            )
+        if error:
+            return ProviderCheck(
+                None,
+                "The address works, but the client ID and secret could not be checked. "
+                f"The provider answered “{error[:60]}”.",
+            )
+        if resp.is_success:
+            return ProviderCheck(
+                False,
+                "The sign-in address accepted a code that does not exist, "
+                "so something is wrong with it",
+            )
+        return ProviderCheck(
+            False,
+            "The sign-in address gave an answer that makes no sense, "
+            f"with status {resp.status_code}",
+        )
 
     # ----- step 3: verify ID token + map to identity --------------------
 

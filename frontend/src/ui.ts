@@ -75,7 +75,7 @@ export const modalIsOpen = () => openModals.length > 0;
   template: `
     <dialog #dialog [class]="'modal ' + size()" [attr.aria-label]="heading()" (cancel)="cancelled($event)"
       (close)="closedByBrowser($event)" (keydown.escape)="escape($event)" (pointerdown)="pressed = $event.target" (click)="backdrop($event)">
-      <form #form (submit)="submit($event)">
+      <form #form (submit)="submit($event)" (input)="tested.set(null)">
         <header class="modal-heading">
           <div><h2>{{ heading() }}</h2>@if (description()) { <p>{{ description() }}</p> }</div>
           <button class="icon-button" type="button" aria-label="Close dialog" [disabled]="busy()" (click)="requestClose()">×</button>
@@ -84,7 +84,10 @@ export const modalIsOpen = () => openModals.length > 0;
         <footer class="modal-actions">
           @if (error()) { <p class="message bad" role="alert">{{ error() }}</p> }
           @if (note()) { <p class="message good" role="status">{{ note() }}</p> }
-          <fieldset class="extra" [disabled]="busy()"><ng-content select="[extra]" /></fieldset>
+          <div [class]="testHint() ? 'trial' : 'extra'">
+            <fieldset class="extra" [disabled]="busy()"><ng-content select="[extra]" /></fieldset>
+            @if (testHint()) { <span role="status" [class.bad]="tested()?.bad">{{ busy() === 'try' ? 'Testing…' : tested()?.text || testHint() }}</span> }
+          </div>
           <button type="button" [disabled]="busy()" (click)="requestClose()">Cancel</button>
           <button [class]="danger() ? 'danger' : 'primary'" [disabled]="busy()">{{ busy() === 'run' ? busyAction() : action() }}</button>
         </footer>
@@ -106,6 +109,8 @@ export class Modal implements AfterViewInit, OnDestroy {
   readonly action = input('Save');
   readonly busyAction = input('Saving…');
   readonly danger = input(false);
+  /** Stands beside the extra button, a test. Its result then shows there instead of above the buttons. */
+  readonly testHint = input('');
   /** Saves the form. What it throws is shown above the buttons and nothing typed is lost. */
   readonly run = input.required<(data: FormData) => Promise<unknown>>();
   readonly done = output<void>();
@@ -113,6 +118,7 @@ export class Modal implements AfterViewInit, OnDestroy {
   readonly busy = signal<'' | 'run' | 'try'>('');
   readonly error = signal('');
   readonly note = signal('');
+  readonly tested = signal<{ text: string; bad: boolean } | null>(null);
   pressed: EventTarget | null = null;
 
   private readonly dialog = viewChild.required<ElementRef<HTMLDialogElement>>('dialog');
@@ -127,9 +133,13 @@ export class Modal implements AfterViewInit, OnDestroy {
   ngAfterViewInit(): void {
     openModals.push(this);
     this.dialog().nativeElement.showModal();
-    const field = this.body().nativeElement.querySelector<HTMLElement>('input:not([readonly], [type=hidden]), select, textarea');
-    (field ?? this.form().nativeElement.querySelector<HTMLElement>('footer > button'))?.focus();
+    this.focusFirst();
     this.initial = this.contents();
+  }
+
+  focusFirst(): void {
+    const field = this.body().nativeElement.querySelector<HTMLElement>('input:not([readonly], [type=hidden]), select, textarea');
+    (field ?? this.form().nativeElement.querySelector<HTMLElement>('footer > button'))?.focus({ preventScroll: true });
   }
 
   ngOnDestroy(): void {
@@ -155,12 +165,16 @@ export class Modal implements AfterViewInit, OnDestroy {
     this.busy.set(kind);
     this.error.set('');
     this.note.set('');
+    this.tested.set(null);
+    const beside = kind === 'try' && !!this.testHint();
     try {
       const result = await job(data);
       if (this.alive && kind === 'run') this.done.emit();
+      else if (beside) this.tested.set({ text: String(result ?? ''), bad: false });
       else if (this.alive) this.note.set(String(result ?? ''));
     } catch (error) {
-      this.error.set(messageOf(error));
+      if (beside) this.tested.set({ text: messageOf(error), bad: true });
+      else this.error.set(messageOf(error));
     } finally {
       this.busy.set('');
       setTimeout(() => { if (this.alive && focused?.isConnected && !this.dialog().nativeElement.contains(document.activeElement)) focused.focus(); });

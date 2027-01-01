@@ -27,10 +27,10 @@ test('single sign-on connects to an account that exists already', async ({ page,
   await page.getByRole('button', { name: 'Add provider' }).click();
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('Name on the button').fill(NAME);
-  await dialog.getByLabel('Issuer address').fill(PROVIDER);
+  await dialog.getByLabel('Address', { exact: true }).fill(PROVIDER);
   await dialog.getByLabel('Client ID').fill('netwatch');
   await dialog.getByLabel('Client secret').fill('invented-secret');
-  await dialog.getByLabel('Create accounts for new people').check();
+  await dialog.getByRole('switch', { name: 'Create accounts' }).check();
   await dialog.getByLabel('Your current password').fill(PASSWORD);
   await dialog.getByRole('button', { name: 'Add provider' }).click();
   await expect(dialog).toHaveCount(0);
@@ -76,6 +76,34 @@ test('single sign-on connects to an account that exists already', async ({ page,
   const newcomer = await arrive(browser, 's-4', 'casey-new');
   await expect(newcomer.getByRole('heading', { name: 'Devices' })).toBeVisible();
 
+  // An administrator disconnects someone: they are out everywhere, and need their password to come back.
+  await page.goto('/admin/users');
+  await page.getByRole('button', { name: 'Edit sam' }).click();
+  await expect(dialog.getByText("Set a password first, or they can't get in", { exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Disconnect single sign-on' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Edit Jamie' }).click();
+  const form = page.getByRole('dialog', { name: 'Edit Jamie' });
+  await expect(form.getByText('They can also sign in with their password')).toBeVisible();
+  await form.getByLabel('Name', { exact: true }).fill('Jamie B');
+  await form.getByRole('button', { name: 'Disconnect single sign-on' }).click();
+  await page.getByRole('dialog', { name: 'Disconnect single sign-on for Jamie?' }).getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await expect(page.getByText('Single sign-on is disconnected')).toBeVisible();
+  await expect(form.getByText('Single sign-on')).toHaveCount(0);
+  await expect(form.getByLabel('Name', { exact: true })).toHaveValue('Jamie B');
+  await expect(form.getByLabel('Name', { exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Discard changes?' }).getByRole('button', { name: 'Discard changes' }).click();
+  for (const guest of [first, next]) {
+    await guest.goto('/settings/account');
+    await expect(guest).toHaveURL(/\/login/);
+  }
+  await first.request.post(`${PROVIDER}/person/s-1/viewer`);
+  await first.getByRole('link', { name: 'Sign in with ' + NAME }).click();
+  await first.getByLabel('Password').fill(PASSWORD);
+  await first.getByRole('button', { name: 'Connect and sign in' }).click();
+  await expect(first).not.toHaveURL(/login|connect/);
+
   // Leave things as they were for the other tests.
   await page.goto('/admin/users');
   await expect(page.locator('.user-row')).toHaveCount(4);
@@ -91,5 +119,5 @@ test('single sign-on connects to an account that exists already', async ({ page,
   await page.goto('/admin/sign-in');
   await page.getByRole('button', { name: 'Remove ' + NAME }).click();
   await dialog.getByRole('button', { name: 'Remove' }).click();
-  await expect(page.getByText('No providers yet.')).toBeVisible();
+  await expect(page.getByText('Add an OpenID Connect provider, such as Authentik')).toBeVisible();
 });
