@@ -215,8 +215,11 @@ test('the account menu works by keyboard and carries the theme to every page', a
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(desktopNav.getByRole('link', { name: 'Settings' })).toHaveCount(0);
   await page.goto('/settings/appearance');
-  await expect(page.getByRole('combobox', { name: 'Theme' })).toHaveValue('dark');
-  await expect(page.getByRole('combobox', { name: 'Theme' })).toHaveClass(/nw-select/);
+  const themes = page.getByRole('radiogroup', { name: 'Theme' });
+  await expect(themes.getByRole('radio', { name: 'Dark' })).toBeChecked();
+  await themes.getByRole('radio', { name: 'Dark' }).press('ArrowLeft');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await themes.getByRole('radio', { name: 'Dark' }).check();
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/static/favicon.svg');
   await expect(page.locator('.brand img')).toHaveAttribute('src', '/static/favicon.svg');
   await page.screenshot({ path: testInfo.outputPath('settings-navy.png') });

@@ -103,7 +103,7 @@ const typed = (event: Event) => new FormData((event.target as HTMLInputElement).
           <span><strong>{{ nameOf(person) }}</strong>
             <small>{{ person.username }} · {{ person.last_login_at ? 'Last signed in ' + (person.last_login_at | date:'mediumDate') : 'Never signed in' }}</small></span>
           <span class="badges">
-            @if (person.is_admin) { <span class="badge good">Admin</span> }
+            @if (person.is_admin) { <span class="badge good">Instance admin</span> }
             @if (person.sso) { <span class="badge">SSO</span> }
             @if (!person.can_sign_in) { <span class="badge bad">Cannot sign in</span> }
             @if (person.is_disabled) { <span class="badge bad">Disabled</span> }
@@ -115,7 +115,7 @@ const typed = (event: Event) => new FormData((event.target as HTMLInputElement).
     @if (invites.value()?.length) {
       <section class="panel section" aria-labelledby="invites"><h2 id="invites">Open invites</h2>
         @for (invite of invites.value(); track invite.id) {
-          <nw-row [heading]="invite.note || 'Invite'" [badge]="invite.is_admin ? 'Admin' : ''" [detail]="'Made by ' + invite.created_by + '. Works once, until ' + (invite.expires_at | date:'medium')">
+          <nw-row [heading]="invite.note || 'Invite'" [badge]="invite.is_admin ? 'Instance admin' : ''" [detail]="'Made by ' + invite.created_by + '. Works once, until ' + (invite.expires_at | date:'medium')">
             <button type="button" class="quiet destructive" [attr.aria-label]="'Cancel invite ' + invite.note" (click)="cancelling.set(invite)">Cancel invite</button></nw-row>
         }
       </section>
@@ -282,6 +282,7 @@ export class CallbackAddress implements OnDestroy {
     @if (data.value(); as data) {
       <section class="panel section" aria-labelledby="ways"><h2 id="ways">Ways to sign in</h2>
         <nw-row heading="Password" badge="On" tone="good" detail="Always available, so nobody is locked out when single sign-on is down." />
+        <nw-row heading="Who can create accounts" [detail]="creators()" />
         <nw-row heading="Sessions" [detail]="'End after ' + data.sessions.session_lifetime_days + ' days, or ' + data.sessions.session_idle_hours + ' hours without use.'">
           <button type="button" aria-label="Edit sessions" (click)="sessions.set(true)">Edit</button></nw-row>
       </section>
@@ -370,6 +371,11 @@ export class SignInTab {
   readonly removing = signal<Provider | null>(null);
   readonly testing = signal<number | null>(null);
   readonly unreadable = "The saved one can't be read any more. Enter it again.";
+  /** Providers that are on and give new people an account are set up below, one by one. */
+  readonly creators = computed(() => {
+    const open = (this.data.value()?.providers ?? []).filter(provider => provider.enabled && provider.auto_register).map(provider => provider.display_name);
+    return 'Administrators, and people with an invite.' + (open.length ? ` Also anyone who can sign in with ${open.join(' or ')}.` : '');
+  });
   readonly about = (provider: Provider) => provider.needs_secret ? "Its client secret can't be read any more. Press Edit and enter it again."
     : provider.auto_register ? 'New people get an account the first time they sign in' : 'New people need an account first';
   readonly sameSite = [['lax', 'Only when following a link (usual)'], ['strict', 'Never']];
@@ -473,18 +479,23 @@ export class SignInTab {
           <li><time [attr.datetime]="line.time">{{ line.time | date:'MMM d, HH:mm:ss' }}</time>
             <span class="badge" [class.bad]="line.level === 'error' || line.level === 'critical'" [class.flagged]="line.level === 'warning'">{{ line.level }}</span>
             <code>{{ line.message }}@if (line.detail) { <small>{{ line.detail }}</small> }</code></li>
-        } @empty { <li class="muted">{{ lines.value() ? 'Nothing here since Netwatch started.' : 'Loading…' }}</li> }
+        } @empty { <li class="muted">{{ lines.value() ? nothing[level()] : 'Loading…' }}</li> }
       </ol>
     </section>`,
 })
 export class LogsTab implements OnDestroy {
   private readonly api = inject(Api);
-  private readonly level = signal('debug');
+  readonly level = signal<'debug' | 'warning' | 'error'>('debug');
+  readonly nothing = {
+    debug: 'Nothing since Netwatch started.',
+    warning: 'No warnings or errors since Netwatch started.',
+    error: 'No errors since Netwatch started.',
+  };
   readonly paused = signal(false);
   readonly lines = new Loader(() => this.api.request<LogLine[]>('/api/ui/admin/logs?level=' + this.level()));
-  private readonly timer = setInterval(() => { if (!this.paused() && !document.hidden) void this.lines.load(); }, 3000);
+  private readonly timer = setInterval(() => { if (!this.paused() && !document.hidden) void this.lines.load(); }, 2000);
 
-  show(level: string): void {
+  show(level: 'debug' | 'warning' | 'error'): void {
     this.level.set(level);
     void this.lines.load();
   }

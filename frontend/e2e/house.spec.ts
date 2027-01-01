@@ -55,7 +55,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     }
     const forms: [string, string][] = [
       ['/device/02:00:00:00:00:04', 'Approve device'], ['/policies', 'Add policy'], ['/settings/integrations', 'Edit UniFi'],
-      ['/settings/account', 'Edit profile'], ['/admin/users', 'Edit Jamie'], ['/admin/sign-in', 'Add provider'],
+      ['/settings/account', 'Edit profile'], ['/settings/account', 'Change picture'], ['/admin/sign-in', 'Edit sessions'], ['/admin/users', 'Edit Jamie'], ['/admin/sign-in', 'Add provider'],
       ['/device/02:00:00:00:00:01', 'Block device'], ['/admin/users', 'Invite'],
     ];
     for (const [path, button] of forms) {
@@ -278,14 +278,16 @@ test('profile, picture and password can be changed', async ({ page }) => {
   await dialog.getByLabel('Email').fill('jamie@example.com');
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog.getByRole('alert')).toBeVisible();
-  // One dialog holds the picture too, and a refused save keeps everything typed.
-  await dialog.getByLabel('Picture', { exact: true }).setInputFiles('../src/netwatch/web/static/icons/netwatch-180.png');
-  await dialog.getByLabel('Zoom').fill('2');
+  // A refused save keeps everything typed.
   await dialog.getByLabel('Current password').fill(PASSWORD);
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText('jamie@example.com')).toBeVisible();
+  await page.getByRole('button', { name: 'Change picture' }).click();
+  await dialog.getByLabel('Picture', { exact: true }).setInputFiles('../src/netwatch/web/static/icons/netwatch-180.png');
+  await dialog.getByLabel('Zoom').fill('2');
+  await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(page.locator('.account nw-avatar img')).toBeVisible();
-  await page.getByRole('button', { name: 'Edit profile' }).click();
+  await page.getByRole('button', { name: 'Change picture' }).click();
   await dialog.getByLabel('Remove picture').check();
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(page.locator('.account nw-avatar img')).toHaveCount(0);
@@ -372,7 +374,7 @@ for (const width of [390, 1280]) test(`making an admin asks for your own passwor
   await mine.fill(PASSWORD);
   await dialog.getByRole('button', { name: 'Add user' }).click();
   const row = page.getByRole('button', { name: 'Edit ' + name });
-  await expect(row.getByText('Admin')).toBeVisible();
+  await expect(row.getByText('Instance admin')).toBeVisible();
   await row.click();
   await expect(mine).toHaveCount(0);
   await dialog.getByLabel('New password').fill('another-invented-one');
@@ -386,13 +388,13 @@ for (const width of [390, 1280]) test(`making an admin asks for your own passwor
   await dialog.getByLabel('Instance admin').uncheck();
   await expect(mine).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Save' }).click();
-  await expect(row.getByText('Admin')).toHaveCount(0);
+  await expect(row.getByText('Instance admin')).toHaveCount(0);
   await row.click();
   await dialog.getByLabel('Instance admin').check();
   await mine.fill(PASSWORD);
   await shot('promote');
   await dialog.getByRole('button', { name: 'Save' }).click();
-  await expect(row.getByText('Admin')).toBeVisible();
+  await expect(row.getByText('Instance admin')).toBeVisible();
   await row.click();
   await dialog.getByRole('button', { name: 'Delete user' }).click();
   await page.getByRole('dialog', { name: `Delete ${name}?` }).getByRole('button', { name: 'Delete user' }).click();
@@ -524,4 +526,14 @@ test('an admin without a password is told who can set one', async ({ page }, tes
   await expect(dialog.getByLabel('Your current password')).toHaveCount(0);
   expect(await layoutProblems(page)).toEqual([]);
   await page.screenshot({ path: testInfo.outputPath('advice.png') });
+});
+
+test('the log says which messages it has none of, and Sign-in who can create accounts', async ({ page }) => {
+  await page.route('**/api/ui/admin/logs?*', route => route.fulfill({ json: [] }));
+  await signIn(page, '/admin/logs');
+  await expect(page.getByText('Nothing since Netwatch started.')).toBeVisible();
+  await page.getByRole('combobox', { name: 'Show' }).selectOption('error');
+  await expect(page.getByText('No errors since Netwatch started.')).toBeVisible();
+  await page.goto('/admin/sign-in');
+  await expect(page.getByText(/^Administrators, and people with an invite\./)).toBeVisible();
 });
