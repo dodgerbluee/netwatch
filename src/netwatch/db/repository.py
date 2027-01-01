@@ -6,10 +6,10 @@ web UI. Keeps SQL out of those modules.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, update
+from sqlalchemy import or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from netwatch.db.models import (
@@ -231,28 +231,20 @@ async def record_sighting(
     return sighting
 
 
-async def recent_sightings(
-    session: AsyncSession,
-    *,
-    mac: str | None = None,
-    since: timedelta | None = None,
-    limit: int = 200,
-) -> list[Sighting]:
-    from sqlalchemy.orm import selectinload
+# Where a page of a list ended: the time and id of its last row.
+Place = tuple[datetime, int]
 
-    stmt = (
-        select(Sighting)
-        .options(selectinload(Sighting.device))
-        .order_by(Sighting.observed_at.desc())
-        .limit(limit)
-    )
+
+async def recent_sightings(
+    session: AsyncSession, *, mac: str | None = None, before: Place | None = None, limit: int = 200
+) -> list[Sighting]:
+    """Newest first. `before` continues after the last one of an earlier page."""
+    stmt = select(Sighting).order_by(Sighting.observed_at.desc(), Sighting.id.desc()).limit(limit)
     if mac is not None:
         stmt = stmt.where(Sighting.mac == normalize_mac(mac))
-    if since is not None:
-        cutoff = datetime.now(UTC) - since
-        stmt = stmt.where(Sighting.observed_at >= cutoff)
-    res = await session.execute(stmt)
-    return list(res.scalars().all())
+    if before is not None:
+        stmt = stmt.where(tuple_(Sighting.observed_at, Sighting.id) < before)
+    return list((await session.scalars(stmt)).all())
 
 
 # ---------------------------------------------------------------------------
@@ -263,27 +255,42 @@ async def recent_sightings(
 async def list_actions_with_names(
     session: AsyncSession,
     *,
-    since: timedelta | None = None,
-    limit: int = 5000,
-) -> list[dict]:
-    """Return recent actions joined with device name for the MQTT history page."""
+    kind: str = "",
+    ssid: str = "",
+    search: str = "",
+    before: Place | None = None,
+    limit: int = 200,
+) -> list[tuple[Action, str]]:
+    """Actions with the name of their device, newest first. `before` is as above."""
     stmt = (
-        select(
-            Action,
-            Device.name.label("device_name"),
-        )
+        select(Action, Device.name)
         .outerjoin(Device, Action.mac == Device.mac)
-        .order_by(Action.created_at.desc())
+        .order_by(Action.created_at.desc(), Action.id.desc())
+        .limit(limit)
     )
-    if since is not None:
-        cutoff = datetime.now(UTC) - since
-        stmt = stmt.where(Action.created_at >= cutoff)
-    stmt = stmt.limit(limit)
-    rows = (await session.execute(stmt)).all()
-    result = []
-    for action, device_name in rows:
-        result.append({"action": action, "device_name": device_name or ""})
-    return result
+    if kind:
+        stmt = stmt.where(Action.kind == kind)
+    if ssid:
+        stmt = stmt.where(Action.ssid == ssid)
+    if search:
+        stmt = stmt.where(
+            or_(
+                Device.name.icontains(search, autoescape=True),
+                Action.mac.icontains(search, autoescape=True),
+            )
+        )
+    if before is not None:
+        stmt = stmt.where(tuple_(Action.created_at, Action.id) < before)
+    return [(action, name or "") for action, name in (await session.execute(stmt)).all()]
+
+
+async def action_choices(session: AsyncSession) -> tuple[list[str], list[str]]:
+    """Every kind of action and every network there is an action for."""
+    kinds = await session.scalars(select(Action.kind).distinct().order_by(Action.kind))
+    ssids = await session.scalars(
+        select(Action.ssid).where(Action.ssid != "").distinct().order_by(Action.ssid)
+    )
+    return [str(kind) for kind in kinds], list(ssids)
 
 
 # ---------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 """Same-origin data and entry points for the Angular frontend."""
 
-from datetime import UTC, datetime, timedelta
+from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,8 @@ from sqlalchemy import select
 
 from netwatch.db.models import Action, Device
 from netwatch.db.repository import (
+    Place,
+    action_choices,
     get_device,
     list_actions_with_names,
     list_owners,
@@ -31,6 +34,8 @@ POLICY_FIELDS = (
     "id ssid internal_name vlan allow_kinds allow_owners auto_block_unknown "
     "block_wrong_ssid description"
 )
+# How many rows of a growing list go to the browser at once.
+PAGE = 200
 SIGHTING_FIELDS = "id mac event ssid ip ap_mac rssi observed_at"
 ACTION_FIELDS = "id mac ssid kind result reason context created_at"
 
@@ -149,16 +154,56 @@ def register_frontend(app: FastAPI, index: Path) -> None:
         }
 
     @app.get("/api/ui/history")
-    async def history(mac: str | None = None) -> list[dict[str, Any]]:
+    async def history(mac: str | None = None, before: str = "") -> dict[str, Any]:
+        place = _place(before)
         async with session_scope() as session:
-            sightings = await recent_sightings(session, mac=mac, limit=200)
-        return [fields(sighting, SIGHTING_FIELDS) for sighting in sightings]
+            rows = await recent_sightings(session, mac=mac, before=place, limit=PAGE + 1)
+        return {
+            "items": [fields(row, SIGHTING_FIELDS) for row in rows[:PAGE]],
+            "next": _next(rows, "observed_at"),
+        }
 
     @app.get("/api/ui/mqtt")
-    async def mqtt() -> list[dict[str, Any]]:
+    async def mqtt(
+        event: str = "", network: str = "", q: str = "", before: str = ""
+    ) -> dict[str, Any]:
+        place = _place(before)
         async with session_scope() as session:
-            rows = await list_actions_with_names(session, since=timedelta(hours=48))
-        return [fields(row["action"], ACTION_FIELDS) | {"name": row["device_name"]} for row in rows]
+            rows = await list_actions_with_names(
+                session,
+                kind=event,
+                ssid=network,
+                search=q.strip(),
+                before=place,
+                limit=PAGE + 1,
+            )
+            kinds, networks = await action_choices(session)
+        return {
+            "items": [
+                fields(action, ACTION_FIELDS) | {"name": name} for action, name in rows[:PAGE]
+            ],
+            "next": _next([action for action, _ in rows], "created_at"),
+            "kinds": kinds,
+            "networks": networks,
+        }
+
+
+def _next(rows: Sequence[Any], column: str) -> str | None:
+    """Where the next page starts, or None when this is the last one."""
+    if len(rows) <= PAGE:
+        return None
+    last = rows[PAGE - 1]
+    return f"{getattr(last, column).replace(tzinfo=None).isoformat()}_{last.id}"
+
+
+def _place(before: str) -> Place | None:
+    if not before:
+        return None
+    try:
+        at, _, number = before.partition("_")
+        return datetime.fromisoformat(at).replace(tzinfo=UTC), int(number)
+    except ValueError as exc:
+        raise HTTPException(400, "That page does not exist. Start again from the newest.") from exc
 
 
 def mutation_response(request: Request) -> JSONResponse:

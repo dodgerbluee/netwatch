@@ -123,6 +123,28 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                     rssi=-64,
                     observed_at=now - timedelta(minutes=4),
                 ),
+                # Enough for a second page.
+                *(
+                    Sighting(
+                        mac="02:00:00:00:00:04",
+                        event="disconnected",
+                        ssid="Workshop / IoT",
+                        rssi=-71,
+                        observed_at=now - timedelta(days=1, minutes=number),
+                    )
+                    for number in range(210)
+                ),
+                *(
+                    Action(
+                        mac="02:00:00:00:00:04",
+                        kind="notify",
+                        result="ok",
+                        ssid="Workshop / IoT",
+                        reason=f"Invented reason {number}",
+                        created_at=now - timedelta(days=3, minutes=number),
+                    )
+                    for number in range(210)
+                ),
                 Action(
                     mac="02:00:00:00:00:02",
                     kind="policy_violation",

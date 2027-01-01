@@ -302,7 +302,7 @@
             <div class="page-heading"><div><h1>Activity</h1><p>Investigate network sightings and policy decisions.</p></div></div>
             <nav class="tabbar" aria-label="Activity views"><a href="/history" aria-current="page">Sightings</a><a href="/mqtt">MQTT events</a></nav>
             <section class="panel">
-              <div class="panel-top"><div><h2>Recent sightings</h2><p>Up to 200 recorded connections, disconnections and roams.</p></div></div>
+              <div class="panel-top"><div><h2>Recent sightings</h2><p>Connections, disconnections and roams, newest first.</p></div></div>
               <form class="filters history-filter" (submit)="applyHistory($event)">
                 <label>Filter by MAC<input name="mac" [value]="param('mac')" placeholder="aa:bb:cc:dd:ee:ff"></label><button class="primary">Apply filter</button>
                 @if (param('mac')) { <a class="button" href="/history">Clear</a> }
@@ -317,6 +317,10 @@
                   </div>
                 } @empty { <div class="empty"><h3>{{ param('mac') ? 'No matching sightings' : 'No sightings recorded' }}</h3></div> }
               }
+              @if (mutationError()) { <p class="message bad" role="alert">{{ mutationError() }}</p> }
+              @if (older() && !loading()) {
+                <div class="panel-bottom"><button type="button" [disabled]="busy()" (click)="loadOlder()">{{ busy() ? 'Loading…' : 'Show older' }}</button></div>
+              }
             </section>
           }
 
@@ -324,7 +328,7 @@
             <div class="page-heading"><div><h1>Activity</h1><p>Investigate network sightings and policy decisions.</p></div></div>
             <nav class="tabbar" aria-label="Activity views"><a href="/history">Sightings</a><a href="/mqtt" aria-current="page">MQTT events</a></nav>
             <section class="panel">
-              <div class="panel-top"><div><h2>MQTT events</h2><p>{{ filteredActions().length }} of {{ actions().length }} policy events in the last 48 hours</p></div>
+              <div class="panel-top"><div><h2>MQTT events</h2><p>What Netwatch decided and did, newest first.</p></div>
               @if (param('q') || param('event') || param('network')) { <button class="quiet" type="button" (click)="clearFilters()">Clear filters</button> }</div>
               <div class="filters">
                 <label>Search events<input type="search" [value]="param('q')" placeholder="Device name or MAC" (input)="setParam('q', $any($event.target).value, true)"></label>
@@ -335,7 +339,7 @@
                   <option value="" [selected]="!param('network')">All networks</option>@for (network of mqttNetworks(); track network) { <option [value]="network" [selected]="param('network') === network">{{ network }}</option> }
                 </select></label>
               </div>
-              @for (action of filteredActions(); track action.id) {
+              @for (action of actions(); track action.id) {
                 <div class="activity-row">
                   <div>
                     @if (names().has(action.mac)) { <a [href]="deviceUrl(action.mac)"><strong>{{ names().get(action.mac) }}</strong></a> }
@@ -346,7 +350,11 @@
                     <small>{{ action.ssid || 'Unknown network' }}{{ action.reason ? ' · ' + action.reason : '' }}{{ action.context['source'] ? ' · via ' + action.context['source'] : '' }}</small></div>
                   <time [attr.datetime]="action.created_at">{{ action.created_at | date:'medium' }}</time>
                 </div>
-              } @empty { <div class="empty"><h3>{{ actions().length ? 'No matching events' : 'No recent MQTT events' }}</h3></div> }
+              } @empty { <div class="empty"><h3>{{ loading() ? 'Loading events…' : param('q') || param('event') || param('network') ? 'No matching events' : 'No MQTT events yet' }}</h3></div> }
+              @if (mutationError()) { <p class="message bad" role="alert">{{ mutationError() }}</p> }
+              @if (older() && !loading()) {
+                <div class="panel-bottom"><button type="button" [disabled]="busy()" (click)="loadOlder()">{{ busy() ? 'Loading…' : 'Show older' }}</button></div>
+              }
             </section>
           }
         }
