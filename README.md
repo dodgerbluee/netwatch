@@ -97,8 +97,10 @@ docker compose up -d
 
 For Home Assistant, see [`addon/README.md`](addon/README.md).
 
-The container starts as root only to take over `/data` from earlier versions, then runs as the
-`netwatch` user (10001). These optional environment variables apply at start:
+The container starts as root only to take over its files in `/data` from earlier versions, then runs
+as the `netwatch` user (10001). It takes over the folder itself, its database, its key and its
+`backups` folder, by name. Anything else you keep there stays as it is. When something cannot be
+taken over, the log says what, and Netwatch keeps running as root. These optional environment variables apply at start:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -110,8 +112,9 @@ The container starts as root only to take over `/data` from earlier versions, th
 Because it no longer runs as root, a `NETWATCH_HTTP_PORT` below 1024 may be refused on some hosts.
 Keep 8099 inside the container and map the port you want, for example `"80:8099"`.
 
-With `cap_drop: ALL` a new install works as it is, and Netwatch keeps running as root without any
-privileges. Once the data belongs to 10001, also set `user: "10001:10001"`.
+With `cap_drop: ALL`, also set `user: "10001:10001"`. A new volume then works as it is, and a folder
+of your own has to belong to 10001. Without that `user`, Netwatch keeps running as root without any
+privileges, which works only while the data belongs to root.
 
 ## First run
 

@@ -347,9 +347,10 @@ async def test_upgrade_keeps_sessions_and_settings_and_backs_up(tmp_path):
             ALTER TABLE oauth_states DROP COLUMN link_user_id;
             DROP TABLE avatars;
             DELETE FROM app_config;
-            INSERT INTO app_config VALUES
-              ('mqtt', '{{"host": "mqtt.example.com", "password": "plain"}}', '2026-01-01 00:00:00');
-            INSERT INTO sessions VALUES ('old-token', 1, '{yesterday}', '2099-01-01 00:00:00', '', '',
+            INSERT INTO app_config VALUES ('mqtt',
+              '{{"host": "mqtt.example.com", "password": "plain"}}', '2026-01-01 00:00:00');
+            INSERT INTO sessions VALUES
+              ('old-token', 1, '{yesterday}', '2099-01-01 00:00:00', '', '',
               '{recently}');
             PRAGMA user_version = 0;
         """)
