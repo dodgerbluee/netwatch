@@ -43,7 +43,7 @@ class OPNsenseClient:
     async def get_arp_table(self) -> list[dict[str, Any]]:
         """Return ARP entries from diagnostics/interface."""
         assert self._client is not None
-        resp = await self._client.get("/api/diagnostics/interface/getArp")
+        resp = await self._client.get("/api/diagnostics/interface/get_arp")
         resp.raise_for_status()
         data = resp.json()
         log.debug("opnsense.arp.raw_type", type=type(data).__name__,
@@ -67,6 +67,6 @@ class OPNsenseClient:
     async def get_interfaces(self) -> dict[str, Any]:
         """Return interface list (to identify LAN vs WAN)."""
         assert self._client is not None
-        resp = await self._client.get("/api/diagnostics/interface/getInterfaceNames")
+        resp = await self._client.get("/api/diagnostics/interface/get_interface_names")
         resp.raise_for_status()
         return resp.json()
