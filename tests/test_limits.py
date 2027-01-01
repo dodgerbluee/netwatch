@@ -20,7 +20,7 @@ from netwatch.cli import reset_password
 from netwatch.config import AuthConfig, BootSettings, Settings, proxy_networks
 from netwatch.db.models import OAuthState, Session
 from netwatch.db.session import dispose_engine, init_db, session_scope
-from tests.test_accounts import NEW_PASSWORD, person, sso
+from tests.test_accounts import NEW_PASSWORD, person, sso, subjects
 from tests.test_web_security import MAC, PASSWORD, app, browser, login, user_id
 
 __all__ = ["app", "sso"]
@@ -208,7 +208,7 @@ async def test_signing_out_ends_a_connection_that_was_started(app, sso, way):
         await client.post(way)
         done = await client.get("/auth/oidc/callback?code=c&state=st")
         assert done.headers["location"] == "/login?error=sso_expired"
-        assert (await person("viewer")).oidc_subject == ""
+        assert await subjects("viewer") == {}
         assert (await other.get("/api/ui/session", headers=JSON)).is_success
 
 
@@ -282,7 +282,7 @@ async def test_changes_and_refusals_are_logged(app, monkeypatch):
             stale = await client.post("/api/ui/api-key", headers={"Origin": "http://test"})
             assert stale.status_code == 403
             wrong = {"json": {"current_password": "x"}}
-            assert (await client.request("DELETE", "/api/ui/account/sso", **wrong)).is_error
+            assert (await client.request("DELETE", "/api/ui/account/sso/home", **wrong)).is_error
             cross = {"Sec-Fetch-Site": "cross-site"}
             assert (await client.post("/join/very-private", headers=cross)).status_code == 403
             assert (await client.get("/api/debug?key=very-private")).status_code == 401

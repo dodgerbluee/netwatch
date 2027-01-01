@@ -207,6 +207,8 @@ class Action(Base):
 
 
 class UserSource(StrEnum):
+    """How an account was made. How someone signs in now: `password_hash` and `connections`."""
+
     LOCAL = "local"  # username + password row created via the UI
     OIDC = "oidc"  # auto-provisioned on first SSO login
 
@@ -218,15 +220,9 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(128), default="")
     email: Mapped[str] = mapped_column(String(255), default="", index=True)
-    # Empty for OIDC users — they never log in locally.
+    # Empty for people who only have single sign-on.
     password_hash: Mapped[str] = mapped_column(String(255), default="")
     source: Mapped[UserSource] = mapped_column(String(16), default=UserSource.LOCAL)
-    # Stable subject identifier for OIDC users so renaming in the IdP
-    # doesn't create a duplicate.
-    oidc_provider: Mapped[str] = mapped_column(String(64), default="")
-    oidc_subject: Mapped[str] = mapped_column(String(255), default="", index=True)
-    # The issuer that vouched for the subject; together they identify the person.
-    oidc_issuer: Mapped[str] = mapped_column(String(512), default="", server_default="")
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)
     is_disabled: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
@@ -235,6 +231,13 @@ class User(Base):
 
     sessions: Mapped[list[Session]] = relationship(
         back_populates="user", cascade="all, delete-orphan", passive_deletes=True
+    )
+    # Always loaded with the account, because every rule about signing in needs them.
+    connections: Mapped[list[SsoConnection]] = relationship(
+        lazy="selectin",
+        order_by="SsoConnection.provider_id",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
 
@@ -320,6 +323,35 @@ class OAuthProvider(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
+
+    def vouches_for(self, connection: SsoConnection) -> bool:
+        """Only for connections made at its current address. Ones from before issuers were
+        recorded have none yet; the next sign-in fills it in.
+        """
+        return connection.issuer in ("", self.issuer or self.issuer_url.rstrip("/"))
+
+
+class SsoConnection(Base):
+    """An account and the person at a provider who may sign in to it. The issuer and subject
+    identify that person, so a new name or email there changes nothing.
+    """
+
+    __tablename__ = "sso_connections"
+    __table_args__ = (UniqueConstraint("provider_id", "issuer", "subject"),)
+
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    provider_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("oauth_providers.id", ondelete="CASCADE"), primary_key=True
+    )
+    issuer: Mapped[str] = mapped_column(String(512))
+    subject: Mapped[str] = mapped_column(String(255))
+    # Both unknown for connections from before they were recorded.
+    connected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    provider: Mapped[OAuthProvider] = relationship(lazy="joined")
 
 
 class OAuthState(Base):

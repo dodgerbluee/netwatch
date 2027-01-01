@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import re
 import secrets
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from netwatch.auth.access import can_sign_in, keep_an_admin
+from netwatch.auth.access import can_sign_in, has_a_way_in, keep_an_admin, keep_own_way_in
+from netwatch.auth.connect import forget_provider, name_key
 from netwatch.auth.guard import confirm_password, current_user, require_admin
 from netwatch.auth.oidc import registry as oidc_registry
 from netwatch.auth.oidc.discovery import invalidate_cache
@@ -30,7 +33,6 @@ from netwatch.db.models import (
     Invite,
     OAuthProvider,
     OAuthProviderKind,
-    PendingLink,
     User,
     UserSource,
 )
@@ -40,7 +42,8 @@ from netwatch.web.account_api import (
     avatar_urls,
     checked_hash,
     clean_email,
-    forget_sso,
+    connections_of,
+    disconnect_from,
     load_user,
     new_username,
     save_unique,
@@ -123,7 +126,7 @@ def build_router(settings: Settings) -> APIRouter:
             | {
                 "has_password": bool(user.password_hash),
                 "can_sign_in": user.is_disabled or can_sign_in(user),
-                "sso": user.oidc_provider if user.oidc_subject else "",
+                "connections": connections_of(user),
                 "avatar": avatars.get(user.id, ""),
             }
             for user in rows
@@ -185,8 +188,8 @@ def build_router(settings: Settings) -> APIRouter:
         log.info("admin.user.changed", username=username, by=current_user(request).id)
         return {"ok": True}
 
-    @router.delete("/users/{user_id}/sso")
-    async def disconnect_user(user_id: int, request: Request) -> dict[str, bool]:
+    @router.delete("/users/{user_id}/sso/{provider}")
+    async def disconnect_user(user_id: int, provider: str, request: Request) -> dict[str, bool]:
         me = current_user(request)
         if user_id == me.id:
             raise HTTPException(
@@ -194,13 +197,12 @@ def build_router(settings: Settings) -> APIRouter:
             )
         async with session_scope() as session:
             user = await load_user(session, user_id)
-            if not user.oidc_subject:
-                raise HTTPException(409, "They are not connected to single sign-on.")
             if not user.password_hash:
                 raise HTTPException(409, "Set a password first, or they can't get in")
-            forget_sso(user)
+            if not disconnect_from(user, provider):
+                raise HTTPException(409, "They are not connected to that provider.")
             await sign_out_everywhere(session, user.id)
-        log.info("admin.user.sso_disconnected", username=user.username, by=me.id)
+        log.info("admin.user.sso_disconnected", username=user.username, provider=provider, by=me.id)
         return {"ok": True}
 
     @router.delete("/users/{user_id}")
@@ -219,6 +221,7 @@ def build_router(settings: Settings) -> APIRouter:
     async def sign_in(request: Request) -> dict[str, Any]:
         async with session_scope() as session:
             rows = (await session.scalars(select(OAuthProvider).order_by(OAuthProvider.id))).all()
+            people = (await session.scalars(select(User).where(User.connections.any()))).all()
         auth = settings.auth
         return {
             "sessions": {
@@ -237,6 +240,7 @@ def build_router(settings: Settings) -> APIRouter:
                     "auto_register default_admin",
                 )
                 | {"needs_secret": _unreadable(settings, row)}
+                | _connected(row, people)
                 for row in rows
             ],
         }
@@ -287,14 +291,14 @@ def build_router(settings: Settings) -> APIRouter:
             name, number = slug, 2
             while name in taken:
                 name, number = f"{slug}-{number}", number + 1
-            session.add(
-                OAuthProvider(
-                    name=name,
-                    kind=OAuthProviderKind.GENERIC_OIDC,
-                    **values,
-                    client_secret=settings.secret_box.seal(body.client_secret),
-                )
+            row = OAuthProvider(
+                name=name,
+                kind=OAuthProviderKind.GENERIC_OIDC,
+                **values,
+                client_secret=settings.secret_box.seal(body.client_secret),
             )
+            session.add(row)
+            await _only_one_named(session, row)
         log.info("admin.provider.added", provider=name, by=current_user(request).id)
         await oidc_registry.reload(settings.secret_box)
         return {"ok": True}
@@ -312,34 +316,32 @@ def build_router(settings: Settings) -> APIRouter:
             row = await _provider(session, provider_id)
             if _needs_proof(body, row) and not confirmed:
                 raise HTTPException(409, "Someone else just changed this provider. Try again.")
-            moved = _moved(body, row)
+            moved, deleted = _moved(body, row), 0
             if moved and not body.client_secret:
                 raise HTTPException(400, "The address changed, so enter the client secret again.")
             if not body.client_secret and _unreadable(settings, row):
                 raise HTTPException(400, "The saved one can't be read any more. Enter it again.")
             if row.enabled and not body.enabled:
-                await keep_an_admin(session, without_provider=row.name)
+                await keep_an_admin(session, without_provider=row.id)
+                keep_own_way_in(current_user(request), without_provider=row.id)
+            renamed = name_key(row.display_name) != name_key(body.display_name)
             if body.client_secret:
                 row.client_secret = settings.secret_box.seal(body.client_secret)
             for key, value in values.items():
                 setattr(row, key, value)
+            if renamed:
+                await _only_one_named(session, row)
             if moved:
                 # Another address may be another service, where the same subject is someone
                 # else. Everyone connects again, with their password.
                 row.issuer = ""
-                await session.execute(
-                    update(User)
-                    .where(User.oidc_provider == row.name)
-                    .values(oidc_provider="", oidc_issuer="", oidc_subject="")
-                )
-                await session.execute(
-                    delete(PendingLink).where(PendingLink.provider_name == row.name)
-                )
+                deleted = await forget_provider(session, row)
         log.info(
             "admin.provider.changed",
             provider=row.name,
             enabled=body.enabled,
             new_address=moved,
+            connections_deleted=deleted,
             by=current_user(request).id,
         )
         await oidc_registry.reload(settings.secret_box)
@@ -347,19 +349,18 @@ def build_router(settings: Settings) -> APIRouter:
 
     @router.delete("/providers/{provider_id}")
     async def remove_provider(provider_id: int, request: Request) -> dict[str, bool]:
+        me = current_user(request)
         async with session_scope() as session:
             row = await _provider(session, provider_id)
-            await keep_an_admin(session, without_provider=row.name)
-            # A later provider may get the same name. It must not vouch for these people
-            # unless it really is the same service.
-            await session.execute(
-                update(User)
-                .where(User.oidc_provider == row.name, User.oidc_issuer == "")
-                .values(oidc_issuer=row.issuer or row.issuer_url.rstrip("/"))
-            )
+            keep_own_way_in(me, without_provider=row.id)
+            # Deleting first makes anything else that changes accounts wait. A refusal below
+            # undoes it. The same provider added again later starts with nobody connected.
+            count = await forget_provider(session, row)
             await session.delete(row)
-        log.info("admin.provider.removed", provider=row.name, by=current_user(request).id)
+            await session.flush()
+            await keep_an_admin(session, without_provider=row.id)
         await oidc_registry.reload(settings.secret_box)
+        log.info("admin.provider.removed", provider=row.name, connections_deleted=count, by=me.id)
         return {"ok": True}
 
     @router.post("/providers/test")
@@ -489,6 +490,27 @@ def _provider_values(body: ProviderForm) -> dict[str, Any]:
     }
 
 
+def _connected(row: OAuthProvider, people: Iterable[User]) -> dict[str, int]:
+    """How many sign in with it, and how many of them have nothing else. For the question
+    before it is removed.
+    """
+    theirs = [
+        user
+        for user in people
+        if any(link.provider_id == row.id and row.vouches_for(link) for link in user.connections)
+    ]
+    stuck = [user for user in theirs if not has_a_way_in(user, without_provider=row.id)]
+    return {"connected": len(theirs), "only_way_in": len(stuck)}
+
+
+async def _only_one_named(session: AsyncSession, row: OAuthProvider) -> None:
+    """Two buttons with the same name could not be told apart. Call it with the row added."""
+    await session.flush()
+    others = select(OAuthProvider.display_name).where(OAuthProvider.id != row.id)
+    if name_key(row.display_name) in map(name_key, (await session.scalars(others)).all()):
+        raise HTTPException(409, "Another provider has that name. Choose another.")
+
+
 def _same_address(one: str, other: str) -> bool:
     return one.strip().rstrip("/") == other.strip().rstrip("/")
 
@@ -519,7 +541,7 @@ def _unreadable(settings: Settings, row: OAuthProvider) -> bool:
     return False
 
 
-async def _provider(session: Any, provider_id: int) -> OAuthProvider:
+async def _provider(session: AsyncSession, provider_id: int) -> OAuthProvider:
     row: OAuthProvider | None = await session.get(OAuthProvider, provider_id)
     if row is None:
         raise HTTPException(404, "That sign-in service was already removed.")

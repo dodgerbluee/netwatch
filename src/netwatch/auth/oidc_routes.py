@@ -4,7 +4,9 @@
   GET  /auth/oidc/login               start authorize redirect (?provider=name&next=/)
   GET  /auth/oidc/callback            IdP returns here with ?code & ?state
 
-An account belongs to a person at the provider by issuer and subject. A matching
+An account belongs to a person at each provider it is connected to, by issuer and subject, and
+can be connected to several. An attempt remembers its provider, and only that one is asked who
+came back. The address people come back to is the same for all. A matching
 email or username never connects them, because a provider may let anyone choose those.
 With a matching username they can prove it with the password, see `connect`.
 """
@@ -23,10 +25,10 @@ from netwatch.auth import connect
 from netwatch.auth.deps import safe_next
 from netwatch.auth.names import clean_username
 from netwatch.auth.oidc import registry as oidc_registry
-from netwatch.auth.oidc.providers import BaseOIDCProvider, OIDCIdentity
+from netwatch.auth.oidc.providers import BaseOIDCProvider, OIDCError, OIDCIdentity
 from netwatch.auth.routes import set_private_cookie, set_session_cookie, start_session
 from netwatch.config import Settings
-from netwatch.db.models import OAuthState, User, UserSource
+from netwatch.db.models import OAuthProvider, OAuthState, User, UserSource
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
 
@@ -64,6 +66,8 @@ async def begin(
     redirect_uri = callback_url(request, settings)
     start = await provider.begin_authorization(redirect_uri=redirect_uri)
     async with session_scope() as session:
+        if await oidc_registry.claim(session, provider) is None:
+            raise LookupError("the provider was removed or changed")
         session.add(
             OAuthState(
                 state=start.state,
@@ -113,6 +117,7 @@ def build_router(*, settings: Settings) -> APIRouter:
         state: str | None = None,
         error: str | None = None,
         error_description: str | None = None,
+        iss: str | None = None,
     ) -> RedirectResponse:
         attempt = await _take_attempt(request, state)
         link_user_id = attempt.link_user_id if attempt else None
@@ -131,6 +136,8 @@ def build_router(*, settings: Settings) -> APIRouter:
         if provider is None:
             return fail("sso_unavailable")
         try:
+            if iss and not await provider.is_issuer(iss):
+                raise OIDCError("the answer is from another provider")
             identity = await provider.identify(
                 code=code,
                 redirect_uri=attempt.redirect_uri,
@@ -142,25 +149,31 @@ def build_router(*, settings: Settings) -> APIRouter:
             return fail("sso_failed")
 
         next_url = attempt.next_url or "/"
-        await oidc_registry.learn_issuer(provider.name, identity.issuer)
         async with session_scope() as session:
-            user = await connect.owner_of(session, provider.name, identity.issuer, identity.subject)
+            row = await oidc_registry.claim(session, provider)
+            if row is None:
+                return fail("sso_unavailable")
+            # What it calls itself can differ from the address an administrator typed.
+            row.issuer = identity.issuer
+            user = await connect.owner_of(session, row.id, identity.issuer, identity.subject)
             if link_user_id is not None:
-                return await _connect(session, link_user_id, user, provider, identity)
+                return await _connect(session, link_user_id, user, row, identity)
             if user is None and (same := await connect.account_named(session, identity.username)):
-                if reason := connect.why_not(same):
+                if reason := connect.why_not(same, row):
                     log.warning("oidc.connect.impossible", username=same.username, reason=reason)
                     return fail(reason)
                 pending = await connect.hold(session, provider.name, identity, same, next_url)
                 log.info("oidc.connect.asked", provider=provider.name, username=same.username)
                 return _ask_for_password(request, settings, pending)
             if user is None:
-                user, reason = await _join(session, provider, identity)
+                user, reason = await _join(session, row, identity)
                 if user is None:
                     return fail(reason)
             if user.is_disabled:
                 return fail("disabled")
-            user.oidc_issuer = identity.issuer
+            link = connect.connection_to(user, row.id)
+            if link is not None:
+                link.issuer, link.last_used_at = identity.issuer, _now()
             if identity.email and not user.email:
                 user.email = identity.email
             token = await start_session(session, request, user, settings)
@@ -211,7 +224,7 @@ async def _connect(
     session: AsyncSession,
     user_id: int,
     owner: User | None,
-    provider: BaseOIDCProvider,
+    provider: OAuthProvider,
     identity: OIDCIdentity,
 ) -> RedirectResponse:
     if owner is not None and owner.id != user_id:
@@ -220,15 +233,13 @@ async def _connect(
     # Connecting needs a password, also when it was started before that was so.
     if user is None or user.is_disabled or not user.password_hash:
         return RedirectResponse("/settings/account?sso=failed", status_code=303)
-    user.oidc_provider = provider.name
-    user.oidc_issuer = identity.issuer
-    user.oidc_subject = identity.subject
+    connect.attach(user, provider, identity.issuer, identity.subject)
     log.info("oidc.connected", provider=provider.name, username=user.username)
     return RedirectResponse("/settings/account?sso=connected", status_code=303)
 
 
 async def _join(
-    session: AsyncSession, provider: BaseOIDCProvider, identity: OIDCIdentity
+    session: AsyncSession, provider: OAuthProvider, identity: OIDCIdentity
 ) -> tuple[User | None, str]:
     same_email = select(User.id).where(func.lower(User.email) == identity.email).limit(1)
     if identity.email and await session.scalar(same_email) is not None:
@@ -246,11 +257,10 @@ async def _join(
         display_name=identity.display_name,
         email=identity.email,
         source=UserSource.OIDC,
-        oidc_provider=provider.name,
-        oidc_issuer=identity.issuer,
-        oidc_subject=identity.subject,
+        connections=[],
         is_admin=provider.default_admin,
     )
+    connect.attach(user, provider, identity.issuer, identity.subject)
     session.add(user)
     await session.flush()
     log.info("oidc.user.joined", username=user.username)

@@ -1,7 +1,8 @@
 import { Component, computed, inject, signal, viewChild } from '@angular/core';
 import { DatePipe } from '@angular/common';
-import { Api, messageOf } from './api';
+import { Api, Connection, messageOf } from './api';
 import { AvatarField } from './avatar';
+import { Connections } from './connections';
 import { Avatar } from './shell';
 import { Theme, setTheme, theme } from './theme';
 import { Confirm, Modal, Row, Toasts } from './ui';
@@ -171,7 +172,7 @@ export async function copy(value: string): Promise<void> {
 
 @Component({
   selector: 'nw-settings',
-  imports: [Avatar, AvatarField, Confirm, DatePipe, IntegrationsTab, Modal, Row],
+  imports: [Avatar, AvatarField, Confirm, Connections, DatePipe, IntegrationsTab, Modal, Row],
   template: `
     <div class="page-heading"><h1>Settings</h1></div>
     <nav class="tabbar" aria-label="Settings sections">
@@ -210,15 +211,18 @@ export async function copy(value: string): Promise<void> {
             <button type="button" aria-label="Edit profile" (click)="open.set('profile')">Edit</button></nw-row>
           <nw-row heading="Password" [detail]="user().has_password ? user().is_admin ? 'Changing it signs out your other devices and cancels your unused invites.' : 'Changing it signs out your other devices.' : advice()">
             @if (user().has_password) { <button type="button" aria-label="Change password" (click)="open.set('password')">Change</button> }</nw-row>
-          @if (user().sso || session().providers.length) {
-            <nw-row heading="Single sign-on" [badge]="user().sso ? 'Connected' : ''" tone="good"
-              [detail]="user().sso ? (user().has_password ? providerName() : 'This is the only way into your account, so it cannot be disconnected.') : user().has_password ? 'Sign in without a password.' : 'Connecting needs a password first.'">
-              @if (!user().has_password) {}
-              @else if (user().sso) { <button type="button" (click)="open.set('disconnect')">Disconnect</button> }
-              @else { @for (provider of session().providers; track provider.name) {
-                <button type="button" (click)="connecting.set(provider); open.set('connect')">Connect {{ provider.display_name }}</button>
-              } }
-            </nw-row>
+          @if (user().connections.length || session().providers.length) {
+            <section class="sso" aria-labelledby="sso">
+              <h3 id="sso">Single sign-on</h3>
+              <p class="muted">Sign in with these instead of your password.@if (!user().has_password) { Connecting and disconnecting need a password first. }</p>
+              @if (user().connections.length) {
+                <nw-connections [connections]="user().connections" [buttons]="user().has_password" (disconnect)="disconnecting.set($event); open.set('disconnect')" />
+              } @else { <p class="none">You have not connected any yet.</p> }
+              @for (provider of others(); track provider.name) {
+                <nw-row [heading]="provider.display_name">
+                  @if (user().has_password) { <button type="button" [attr.aria-label]="'Connect ' + provider.display_name" (click)="connecting.set(provider); open.set('connect')">Connect</button> }</nw-row>
+              }
+            </section>
           }
           <nw-row heading="This device" [detail]="'Signed in until ' + (session().signed_in_until | date:'medium') + ', or ' + session().idle_hours + ' hours without use.'">
             <button type="button" (click)="signOut()">Sign out</button></nw-row>
@@ -274,7 +278,7 @@ export async function copy(value: string): Promise<void> {
         </nw-confirm>
       }
       @case ('disconnect') {
-        <nw-confirm [heading]="'Disconnect ' + providerName() + '?'" description="You will sign in with your username and password." action="Disconnect" [run]="disconnect" (done)="saved()" (dismiss)="open.set('')">
+        <nw-confirm [heading]="'Disconnect ' + disconnecting()!.display_name + '?'" description="You will sign in with your password or another provider." action="Disconnect" [run]="disconnect" (done)="saved(disconnecting()!.display_name + ' is disconnected')" (dismiss)="open.set('')">
           <label>Current password<input type="password" name="current_password" required autocomplete="current-password"></label>
         </nw-confirm>
       }
@@ -296,6 +300,10 @@ export class Settings {
     + this.user().username + ' does the same.');
   readonly open = signal('');
   readonly connecting = signal<{ name: string; display_name: string } | null>(null);
+  readonly disconnecting = signal<Connection | null>(null);
+  /** On, and not connected yet. */
+  readonly others = computed(() => this.session().providers.filter(provider =>
+    !this.user().connections.some(mine => mine.name === provider.name)));
   readonly theme = theme;
   readonly setTheme = (value: Theme) => setTheme(value);
   readonly themes: [Theme, string][] = [['light', 'Light'], ['dark', 'Dark'], ['system', 'System']];
@@ -308,8 +316,6 @@ export class Settings {
     { id: 'data', label: 'Your data', admin: false },
   ].filter(tab => !tab.admin || this.user().is_admin));
   readonly tab = signal(currentTab(this.tabs()));
-  readonly providerName = computed(() =>
-    this.session().providers.find(provider => provider.name === this.user().sso)?.display_name ?? this.user().sso);
 
   constructor() {
     const result = new URLSearchParams(location.search).get('sso');
@@ -346,7 +352,7 @@ export class Settings {
     this.open.set('');
     setTimeout(() => location.assign(url));
   };
-  readonly disconnect = (data: FormData) => this.api.send('DELETE', '/api/ui/account/sso', values(data));
+  readonly disconnect = (data: FormData) => this.api.send('DELETE', '/api/ui/account/sso/' + this.disconnecting()!.name, values(data));
   readonly deleteAccount = (data: FormData) => this.api.send('DELETE', '/api/ui/account', values(data));
 
   async signOut(): Promise<void> {

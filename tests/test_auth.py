@@ -69,6 +69,8 @@ async def test_begin_authorization_produces_required_params(monkeypatch):
     from netwatch.auth.oidc.providers import AuthentikProvider
 
     class _Row:
+        id = 1
+        created_at = None
         name = "test"
         display_name = "Test"
         kind = type("K", (), {"value": "authentik"})()
@@ -116,6 +118,8 @@ def test_authentik_to_identity_extracts_groups():
     from netwatch.auth.oidc.providers import AuthentikProvider
 
     class _Row:
+        id = 1
+        created_at = None
         name = "authentik"
         display_name = "Authentik"
         kind = type("K", (), {"value": "authentik"})()
@@ -147,6 +151,8 @@ def test_generic_to_identity_no_groups():
     from netwatch.auth.oidc.providers import GenericOIDCProvider
 
     class _Row:
+        id = 1
+        created_at = None
         name = "g"
         display_name = "G"
         kind = type("K", (), {"value": "generic_oidc"})()

@@ -1,5 +1,14 @@
 import { Injectable, signal } from '@angular/core';
 
+/** A provider someone can sign in with. Dates from before they were recorded are missing. */
+export interface Connection {
+  name: string;
+  display_name: string;
+  enabled: boolean;
+  connected_at: string | null;
+  last_used_at: string | null;
+}
+
 export interface Session {
   user: {
     id: number;
@@ -8,7 +17,7 @@ export interface Session {
     email: string;
     is_admin: boolean;
     has_password: boolean;
-    sso: string;
+    connections: Connection[];
     avatar: string;
   };
   signed_in_until: string;

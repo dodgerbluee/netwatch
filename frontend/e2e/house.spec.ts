@@ -185,7 +185,8 @@ for (const width of [390, 1280]) test(`without a password Settings gives advice,
   await page.route('**/api/ui/session', async route => {
     const response = await route.fetch();
     const session = await response.json();
-    await route.fulfill({ response, json: { ...session, user: { ...session.user, has_password: false, sso: 'home' } } });
+    await route.fulfill({ response, json: { ...session, user: { ...session.user, has_password: false, connections: [
+      { name: 'home', display_name: 'Home login', enabled: true, connected_at: null, last_used_at: null }] } } });
   });
   await signIn(page, '/settings/account', 'viewer');
   const advice = page.getByText('ask an administrator to set one under Admin > Users');

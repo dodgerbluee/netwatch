@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 
 from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from netwatch.auth.oidc.discovery import invalidate_cache
 from netwatch.auth.oidc.providers import BaseOIDCProvider, build_provider
@@ -24,8 +25,6 @@ log = get_logger(__name__)
 
 
 _providers: dict[str, BaseOIDCProvider] = {}
-# The exact issuer of each, or the typed address until someone has signed in.
-_issuers: dict[str, str] = {}
 _lock = asyncio.Lock()
 
 
@@ -35,7 +34,9 @@ async def reload(box: SecretBox) -> None:
     async with _lock:
         async with session_scope() as session:
             res = await session.execute(
-                select(OAuthProviderRow).where(OAuthProviderRow.enabled.is_(True))
+                select(OAuthProviderRow)
+                .where(OAuthProviderRow.enabled.is_(True))
+                .order_by(OAuthProviderRow.id)
             )
             rows = list(res.scalars().all())
 
@@ -55,10 +56,6 @@ async def reload(box: SecretBox) -> None:
 
         _providers.clear()
         _providers.update(new)
-        _issuers.clear()
-        _issuers.update(
-            {row.name: row.issuer or row.issuer_url.rstrip("/") for row in rows if row.name in new}
-        )
         log.info("oidc.providers.reloaded", count=len(_providers))
 
 
@@ -66,27 +63,26 @@ def get(name: str) -> BaseOIDCProvider | None:
     return _providers.get(name)
 
 
-async def learn_issuer(name: str, issuer: str) -> None:
-    """Keep the exact issuer a provider reported. It can differ from the typed address."""
-    if _issuers.get(name) == issuer:
-        return
-    async with session_scope() as session:
-        await session.execute(
-            update(OAuthProviderRow).where(OAuthProviderRow.name == name).values(issuer=issuer)
-        )
-    if name in _providers:
-        _issuers[name] = issuer
-
-
-def recognises(*, name: str, issuer: str, subject: str, without: str = "") -> bool:
-    """Whether a usable provider can vouch for this account, exactly as the callback finds it:
-    by issuer, or by provider name for people connected before issuers were recorded.
+async def claim(session: AsyncSession, provider: BaseOIDCProvider) -> OAuthProviderRow | None:
+    """The provider's row, kept as it is until this transaction ends. None when it was removed,
+    moved or switched off since `provider` was loaded, also if one like it was added again.
     """
-    return bool(subject) and any(
-        _issuers[provider] == issuer if issuer else provider == name
-        for provider in _providers
-        if provider != without
+    # Writing makes a removal at the same moment wait, or this find nothing.
+    await session.execute(
+        update(OAuthProviderRow)
+        .where(OAuthProviderRow.id == provider.id)
+        .values(updated_at=OAuthProviderRow.updated_at)
+        .execution_options(synchronize_session=False)
     )
+    row = await session.get(OAuthProviderRow, provider.id, populate_existing=True)
+    if (
+        row is None
+        or not row.enabled
+        # A later provider can get the same number and name.
+        or (row.created_at, row.issuer_url) != (provider.created_at, provider.issuer_url)
+    ):
+        return None
+    return row
 
 
 def list_public() -> list[dict[str, str]]:

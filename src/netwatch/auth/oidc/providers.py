@@ -72,6 +72,8 @@ class BaseOIDCProvider:
     kind: OAuthProviderKind = OAuthProviderKind.GENERIC_OIDC
 
     def __init__(self, row: OAuthProviderRow) -> None:
+        self.id = row.id
+        self.created_at = row.created_at
         self.name = row.name
         self.display_name = row.display_name
         self.client_id = row.client_id
@@ -85,6 +87,9 @@ class BaseOIDCProvider:
 
     async def _discovery(self) -> Discovery:
         return await fetch_discovery(self.issuer_url)
+
+    async def is_issuer(self, name: str) -> bool:
+        return (await self._discovery()).issuer.rstrip("/") == name.rstrip("/")
 
     # ----- step 1: kick off the authorize redirect ----------------------
 

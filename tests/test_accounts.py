@@ -7,7 +7,7 @@ import sqlite3
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
 from netwatch.auth.oidc import registry
 from netwatch.auth.oidc.providers import AuthorizationStart, BaseOIDCProvider, OIDCIdentity
@@ -15,7 +15,7 @@ from netwatch.cli import reset_password
 from netwatch.config import BootSettings, Settings
 from netwatch.db import migrate
 from netwatch.db.backup import restore_snapshot
-from netwatch.db.models import OAuthProvider, Session, User
+from netwatch.db.models import OAuthProvider, Session, SsoConnection, User
 from netwatch.db.session import dispose_engine, init_db, session_scope
 from netwatch.unifi.client import UnifiClient
 from netwatch.version import resolve
@@ -272,8 +272,13 @@ async def sso(app, monkeypatch):
     registry._providers.clear()
 
 
-async def finish(client):
-    start = await client.get("/auth/oidc/login", params={"provider": "home"})
+async def subjects(name):
+    """Who this account is connected to at each provider."""
+    return {link.provider.name: link.subject for link in (await person(name)).connections}
+
+
+async def finish(client, provider="home"):
+    start = await client.get("/auth/oidc/login", params={"provider": provider})
     assert start.status_code == 302
     return (await client.get("/auth/oidc/callback?code=c&state=st")).headers["location"]
 
@@ -286,7 +291,7 @@ async def test_a_matching_name_or_email_never_takes_over_an_account(app, sso):
         assert (await client.get("/api/ui/session")).status_code != 200
         sso.username, sso.email = "someone-else", "a@example.com"
         assert await finish(client) == "/login?error=sso_not_connected"
-    assert (await person("admin")).oidc_subject == ""
+    assert await subjects("admin") == {}
 
 
 async def test_connect_then_sign_in_then_disconnect(app, sso):
@@ -301,10 +306,15 @@ async def test_connect_then_sign_in_then_disconnect(app, sso):
         assert await finish(client) == "/"
         assert (await client.get("/api/ui/session")).json()["user"]["username"] == "admin"
         # Someone else at the same service is not this person.
-        sso.issuer = "https://other.example.com"
+        sso.subject = "s-2"
         assert await finish(client) == "/login?error=sso_name_connected"
-        assert (await client.request("DELETE", url, json=body)).is_success
-    assert (await person("admin")).oidc_subject == ""
+        # The same subject means nobody once the service calls itself something else.
+        sso.subject, sso.issuer = "s-1", "https://other.example.com"
+        assert await finish(client) == "/auth/oidc/connect"
+        assert (await client.request("DELETE", url + "/home", json=body)).is_success
+        again = await client.request("DELETE", url + "/home", json=body)
+        assert again.status_code == 409
+    assert await subjects("admin") == {}
 
 
 async def test_an_attempt_only_finishes_in_the_browser_that_started_it(app, sso):
@@ -318,15 +328,15 @@ async def test_sso_only_accounts_keep_their_way_in(app, sso):
     sso.username = "newcomer"
     async with browser(app) as client:
         assert await finish(client) == "/"
-        gone = await client.request("DELETE", "/api/ui/account/sso", json={})
+        gone = await client.request("DELETE", "/api/ui/account/sso/home", json={})
         assert gone.status_code == 409
     # Connected before issuers were recorded.
     async with session_scope() as session:
-        user = await session.scalar(select(User).where(User.username == "newcomer"))
-        user.oidc_issuer = ""
+        await session.execute(update(SsoConnection).values(issuer=""))
     async with browser(app) as client:
         assert await finish(client) == "/"
-    assert (await person("newcomer")).oidc_issuer == "https://id.example.com"
+    [link] = (await person("newcomer")).connections
+    assert link.issuer == "https://id.example.com"
 
 
 # ----- upgrades --------------------------------------------------------------------
@@ -343,7 +353,10 @@ async def test_upgrade_keeps_sessions_and_settings_and_backs_up(tmp_path):
     recently = (now - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S.%f")
     with sqlite3.connect(settings.db_path) as conn:
         conn.executescript(f"""
-            ALTER TABLE users DROP COLUMN oidc_issuer;
+            DROP TABLE sso_connections;
+            ALTER TABLE users ADD COLUMN oidc_provider VARCHAR(64) DEFAULT '';
+            ALTER TABLE users ADD COLUMN oidc_subject VARCHAR(255) DEFAULT '';
+            CREATE INDEX ix_users_oidc_subject ON users (oidc_subject);
             ALTER TABLE oauth_states DROP COLUMN link_user_id;
             DROP TABLE avatars;
             DELETE FROM app_config;

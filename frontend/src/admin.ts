@@ -1,6 +1,7 @@
 import { Component, Injector, OnDestroy, afterNextRender, computed, inject, input, signal, viewChild } from '@angular/core';
 import { DatePipe } from '@angular/common';
-import { Api, messageOf } from './api';
+import { Api, Connection, messageOf } from './api';
+import { Connections } from './connections';
 import { Icon } from './icon';
 import { copy, currentTab, values } from './settings';
 import { Avatar } from './shell';
@@ -16,7 +17,7 @@ interface Person {
   last_login_at: string | null;
   has_password: boolean;
   can_sign_in: boolean;
-  sso: string;
+  connections: Connection[];
   avatar: string;
 }
 
@@ -30,6 +31,9 @@ interface Provider {
   auto_register: boolean;
   default_admin: boolean;
   needs_secret: boolean;
+  /** How many people sign in with it, and how many of them have nothing else. */
+  connected: number;
+  only_way_in: number;
 }
 
 interface Invite { id: number; note: string; is_admin: boolean; expires_at: string; created_by: string }
@@ -93,7 +97,7 @@ const typed = (event: Event) => new FormData((event.target as HTMLInputElement).
 
 @Component({
   selector: 'nw-users',
-  imports: [Avatar, Confirm, DatePipe, Modal, OwnPassword, Row],
+  imports: [Avatar, Confirm, Connections, DatePipe, Modal, OwnPassword, Row],
   template: `
     <section class="panel section" aria-labelledby="users">
       <div class="section-heading"><h2 id="users">Users</h2><div class="inline"><button type="button" (click)="proof.set(''); inviting.set('new')">Invite</button><button type="button" class="primary" (click)="proof.set(''); adding.set(true)">Add user</button></div></div>
@@ -105,7 +109,7 @@ const typed = (event: Event) => new FormData((event.target as HTMLInputElement).
             <small>{{ person.username }} · {{ person.last_login_at ? 'Last signed in ' + (person.last_login_at | date:'mediumDate') : 'Never signed in' }}</small></span>
           <span class="badges">
             @if (person.is_admin) { <span class="badge good">Instance admin</span> }
-            @if (person.sso) { <span class="badge">SSO</span> }
+            @if (person.connections.length) { <span class="badge">SSO</span> }
             @if (!person.can_sign_in) { <span class="badge bad">Cannot sign in</span> }
             @if (person.is_disabled) { <span class="badge bad">Disabled</span> }
           </span>
@@ -158,19 +162,22 @@ const typed = (event: Event) => new FormData((event.target as HTMLInputElement).
         @if (person && !own) {
           <label class="check"><input type="checkbox" name="is_disabled" [checked]="person.is_disabled">Disabled</label>
           <small>A disabled person is signed out and cannot sign in.</small>
-          @if (person.sso) {
-            <nw-row heading="Single sign-on" badge="Connected" tone="good" [detail]="person.has_password ? 'They can also sign in with their password' : passwordFirst">
-              <button type="button" aria-label="Disconnect single sign-on" [disabled]="!person.has_password" (click)="disconnecting.set(person)">Disconnect</button></nw-row>
+          @if (person.connections.length) {
+            <section class="sso" aria-labelledby="person-sso">
+              <h3 id="person-sso">Single sign-on</h3>
+              <p class="muted">{{ person.has_password ? 'They can also sign in with their password' : passwordFirst }}</p>
+              <nw-connections [connections]="person.connections" [blocked]="!person.has_password" (disconnect)="disconnecting.set({ person, from: $event })" />
+            </section>
           }
         }
         @if (proof(); as purpose) { <nw-own-password [purpose]="purpose" /> }
         @if (person && !own) { <button extra type="button" class="quiet destructive" (click)="deleting.set(person)">Delete user</button> }
       </nw-modal>
     }
-    @if (disconnecting(); as person) {
-      <nw-confirm [heading]="'Disconnect single sign-on for ' + nameOf(person) + '?'"
+    @if (disconnecting(); as link) {
+      <nw-confirm [heading]="'Disconnect ' + link.from.display_name + ' for ' + nameOf(link.person) + '?'"
         description="They are signed out and sign in with their password. They can connect again with that password. To keep someone out, disable the account instead."
-        action="Disconnect" [run]="disconnect" (done)="disconnected(person)" (dismiss)="disconnecting.set(null)" />
+        action="Disconnect" [run]="disconnect" (done)="disconnected(link)" (dismiss)="disconnecting.set(null)" />
     }
     @if (deleting(); as person) {
       <nw-confirm [heading]="'Delete ' + nameOf(person) + '?'" [description]="'This cannot be undone. To keep the account but stop them signing in, disable it instead.' + (person.is_admin ? ' Their unused invites stop working. If they know the debug key, replace it in Settings.' : '')"
@@ -203,7 +210,7 @@ export class UsersTab {
   readonly adding = signal(false);
   readonly editing = signal<Person | null>(null);
   readonly deleting = signal<Person | null>(null);
-  readonly disconnecting = signal<Person | null>(null);
+  readonly disconnecting = signal<{ person: Person; from: Connection } | null>(null);
   private readonly injector = inject(Injector);
   private readonly personForm = viewChild<Modal>('personForm');
   readonly nameOf = (person: Person) => person.display_name || person.username;
@@ -217,13 +224,13 @@ export class UsersTab {
   readonly remove = () => this.api.send('DELETE', '/api/ui/admin/users/' + this.deleting()!.id);
 
   readonly passwordFirst = "Set a password first, or they can't get in";
-  readonly disconnect = () => this.api.send('DELETE', `/api/ui/admin/users/${this.disconnecting()!.id}/sso`);
+  readonly disconnect = () => this.api.send('DELETE', `/api/ui/admin/users/${this.disconnecting()!.person.id}/sso/${this.disconnecting()!.from.name}`);
 
   /** The form stays open, with what was typed in it. */
-  disconnected(person: Person): void {
+  disconnected({ person, from }: { person: Person; from: Connection }): void {
     this.disconnecting.set(null);
-    this.editing.set({ ...person, sso: '' });
-    this.toasts.show('Single sign-on is disconnected');
+    this.editing.set({ ...person, connections: person.connections.filter(item => item.name !== from.name) });
+    this.toasts.show(from.display_name + ' is disconnected');
     void this.people.load();
     // The button that had the focus is gone.
     afterNextRender(() => this.personForm()?.focusFirst(), { injector: this.injector });
@@ -295,7 +302,7 @@ export class CallbackAddress implements OnDestroy {
             [detail]="provider.issuer_url + '\n' + about(provider)">
             <button type="button" [attr.aria-label]="'Test ' + provider.display_name" [disabled]="testing() !== null" (click)="test(provider)">{{ testing() === provider.id ? 'Testing…' : 'Test' }}</button>
             <button type="button" [attr.aria-label]="'Edit ' + provider.display_name" (click)="open(provider)">Edit</button>
-            <button type="button" class="quiet destructive" [attr.aria-label]="'Remove ' + provider.display_name" (click)="removing.set(provider)">Remove</button>
+            <button type="button" class="quiet destructive" [attr.aria-label]="'Remove ' + provider.display_name" (click)="askToRemove(provider)">Remove</button>
           </nw-row>
         } @empty { <p class="muted">Add an OpenID Connect provider, such as Authentik, Keycloak or Okta, so people can sign in with it.</p> }
         <nw-row heading="Callback address" [detail]="'Enter it at your provider: ' + data.callback_url"><button type="button" aria-label="Copy callback address" (click)="copy(data.callback_url)">Copy</button></nw-row>
@@ -359,7 +366,7 @@ export class CallbackAddress implements OnDestroy {
       </nw-modal>
     }
     @if (removing(); as provider) {
-      <nw-confirm [heading]="'Remove ' + provider.display_name + '?'" description="People who sign in with it need a password instead, which you can set in Users. Their accounts stay. To pause it, turn it off in Edit."
+      <nw-confirm [heading]="'Remove ' + provider.display_name + '?'" [description]="losses(provider)"
         action="Remove provider" [run]="remove" (done)="saved(provider.display_name + ' was removed')" (dismiss)="close()" />
     }`,
 })
@@ -382,6 +389,22 @@ export class SignInTab {
     : provider.auto_register ? 'New people get an account the first time they sign in' : 'New people need an account first';
   readonly sameSite = [['lax', 'Only when following a link (usual)'], ['strict', 'Never']];
 
+  /** What removing it does to people, in the words every app uses. */
+  losses({ connected, only_way_in }: Provider): string {
+    const pause = 'To pause it, turn it off in Edit.';
+    if (!connected) return 'Nobody is connected to it. ' + pause;
+    return (connected === 1 ? '1 person is connected. Their connection is deleted' : connected + ' people are connected. Their connections are deleted')
+      + ', and they sign in with their password or another provider. Their accounts stay. ' + pause
+      + (only_way_in ? (only_way_in === 1 ? ' 1 of them has' : ` ${only_way_in} of them have`)
+        + ' no other way to sign in. Set a password for them in Users first.' : '');
+  }
+
+  /** People may have connected since the page was opened, so count again first. */
+  async askToRemove(provider: Provider): Promise<void> {
+    await this.data.load();
+    this.removing.set(this.data.value()?.providers.find(item => item.id === provider.id) ?? null);
+  }
+
   close(): void {
     this.sessions.set(false);
     this.adding.set(false);
@@ -393,6 +416,8 @@ export class SignInTab {
     this.close();
     this.toasts.show(message);
     void this.data.load();
+    // Your own account lists the providers too.
+    void this.api.refreshSession().catch(() => {});
   }
 
   /** What the open form says the address is. There is nothing to test without one. */

@@ -52,8 +52,8 @@ SIGN_IN_ERRORS = {
         "An account with your username exists, but it is disabled. Ask an administrator."
     ),
     "sso_name_connected": (
-        "The account with your username is already connected to another single sign-on. Ask an "
-        "administrator. If it is yours, you can also sign in with its password and disconnect "
+        "The account with your username is already connected to someone else at that service. Ask "
+        "an administrator. If it is yours, you can also sign in with its password and disconnect "
         "that one in Settings, Account."
     ),
     "sso_name_no_password": (

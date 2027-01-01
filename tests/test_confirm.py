@@ -14,7 +14,7 @@ from netwatch.auth.passwords import AT_ONCE, WAITING, in_turn
 from netwatch.db.models import Invite, OAuthProvider, User
 from netwatch.db.session import session_scope
 from tests.test_accounts import NEW_PASSWORD, person
-from tests.test_review import PROVIDER, change
+from tests.test_review import PROVIDER, change, link
 from tests.test_web_security import PASSWORD, app, browser, login, user_id
 
 __all__ = ["app"]
@@ -26,7 +26,11 @@ ROUTES = {
     "promote and rename": ("PUT", "users/{viewer}", {"username": "other", "is_admin": True}),
     "reset a password": ("PUT", "users/{viewer}", {"username": "viewer", "password": NEW_PASSWORD}),
     "invite an admin": ("POST", "invites", {"is_admin": True}),
-    "add a provider": ("POST", "providers", PROVIDER | {"client_secret": "x"}),
+    "add a provider": (
+        "POST",
+        "providers",
+        PROVIDER | {"display_name": "New", "client_secret": "x"},
+    ),
     "turn a provider on": ("PUT", "providers/{provider}", PROVIDER),
 }
 CHANGES = {
@@ -172,7 +176,8 @@ async def test_everything_else_needs_no_password(app, ids):
     async with browser(app) as client:
         await login(client, "admin")
         # Even an admin who has none can do these.
-        await change("admin", password_hash="", oidc_provider="home", oidc_subject="s-1")
+        await change("admin", password_hash="")
+        await link("admin")
         async with session_scope() as session:
             (await session.get(OAuthProvider, ids["provider"])).enabled = True
         await registry.reload(app.state.settings.secret_box)
