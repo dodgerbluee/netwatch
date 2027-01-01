@@ -91,7 +91,7 @@ def register_frontend(app: FastAPI, index: Path) -> None:
         }
 
     @app.post("/api/ui/remember")
-    async def remember(body: RememberRequest) -> dict[str, int]:
+    async def remember(body: RememberRequest, request: Request) -> dict[str, int]:
         macs = {normalize_mac(mac) for mac in body.macs}
         async with session_scope() as session:
             devices = (await session.scalars(select(Device).where(Device.mac.in_(macs)))).all()
@@ -99,6 +99,12 @@ def register_frontend(app: FastAPI, index: Path) -> None:
                 device.remembered = body.remembered
         if not devices:
             raise HTTPException(404, "Device not found")
+        log.info(
+            "ui.device.remembered",
+            count=len(devices),
+            remembered=body.remembered,
+            by=request.state.user.id,
+        )
         return {"updated": len(devices)}
 
     @app.post("/api/ui/verify")

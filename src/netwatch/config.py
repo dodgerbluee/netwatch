@@ -8,6 +8,8 @@ DB and is configured through the web UI.
 
 from __future__ import annotations
 
+import ipaddress
+import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -159,16 +161,35 @@ class OPNsenseConfig:
         )
 
 
+MAX_SESSION_DAYS = 7
+MAX_IDLE_HOURS = 12
+
+Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+@lru_cache(maxsize=32)
+def proxy_networks(addresses: str) -> tuple[Network, ...]:
+    """Reads addresses and networks such as `172.18.0.2, 10.0.0.0/24`."""
+    networks = tuple(
+        ipaddress.ip_network(part, strict=False) for part in re.split(r"[\s,]+", addresses) if part
+    )
+    if any(network.prefixlen == 0 for network in networks):
+        raise ValueError("That would trust everyone.")
+    return networks
+
+
 @dataclass
 class AuthConfig:
     cookie_name: str = "netwatch_session"
     cookie_secret: str = ""
-    session_lifetime_days: int = 7
-    # Sign out after this long without use; 0 means never.
-    session_idle_hours: int = 12
+    session_lifetime_days: int = MAX_SESSION_DAYS
+    # Sign out after this long without use.
+    session_idle_hours: int = MAX_IDLE_HOURS
     cookie_secure: bool = True
     cookie_samesite: str = "lax"
     external_url: str = ""
+    # Reverse proxies whose X-Forwarded-For is believed.
+    trusted_proxies: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -178,18 +199,24 @@ class AuthConfig:
             "cookie_secure": self.cookie_secure,
             "cookie_samesite": self.cookie_samesite,
             "external_url": self.external_url,
+            "trusted_proxies": self.trusted_proxies,
         }
 
     @classmethod
     def from_dict(cls, d: dict[str, Any]) -> AuthConfig:
+        """Earlier versions allowed longer sessions, or none that end when idle (0), and
+        cookies on other sites ("none"). Those come down to what is allowed now.
+        """
+        days = int(d.get("session_lifetime_days", MAX_SESSION_DAYS))
+        hours = int(d.get("session_idle_hours", MAX_IDLE_HOURS))
         return cls(
             cookie_name=d.get("cookie_name", "netwatch_session"),
-            session_lifetime_days=int(d.get("session_lifetime_days", 30)),
-            # Settings saved before this option existed had no idle limit.
-            session_idle_hours=int(d.get("session_idle_hours", 0)),
+            session_lifetime_days=min(max(days, 1), MAX_SESSION_DAYS),
+            session_idle_hours=min(hours, MAX_IDLE_HOURS) if hours > 0 else MAX_IDLE_HOURS,
             cookie_secure=bool(d.get("cookie_secure", True)),
-            cookie_samesite=d.get("cookie_samesite", "lax"),
+            cookie_samesite="strict" if d.get("cookie_samesite") == "strict" else "lax",
             external_url=d.get("external_url", ""),
+            trusted_proxies=d.get("trusted_proxies", ""),
         )
 
 

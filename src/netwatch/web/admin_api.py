@@ -18,7 +18,13 @@ from netwatch.auth.oidc.discovery import invalidate_cache
 from netwatch.auth.oidc.providers import GenericOIDCProvider
 from netwatch.auth.oidc_routes import callback_url
 from netwatch.auth.sessions import revoke_all_for_user, sign_out_everywhere, token_hash
-from netwatch.config import AuthConfig, Settings
+from netwatch.config import (
+    MAX_IDLE_HOURS,
+    MAX_SESSION_DAYS,
+    AuthConfig,
+    Settings,
+    proxy_networks,
+)
 from netwatch.db.migrate import stored_copies
 from netwatch.db.models import (
     Invite,
@@ -65,11 +71,13 @@ class InviteForm(BaseModel):
 
 
 class SignInForm(BaseModel):
-    session_lifetime_days: int = Field(ge=1, le=365)
-    session_idle_hours: int = Field(ge=0, le=8760)
+    session_lifetime_days: int = Field(ge=1, le=MAX_SESSION_DAYS)
+    session_idle_hours: int = Field(ge=1, le=MAX_IDLE_HOURS)
     cookie_secure: bool
-    cookie_samesite: Literal["lax", "strict", "none"]
+    cookie_samesite: Literal["lax", "strict"]
     external_url: str = Field(default="", max_length=512)
+    # Left out, it stays as it is.
+    trusted_proxies: str | None = Field(default=None, max_length=512)
 
 
 class ProviderForm(BaseModel):
@@ -139,7 +147,7 @@ def build_router(settings: Settings) -> APIRouter:
                 )
             )
             await save_unique(session)
-        log.info("admin.user.added", username=username)
+        log.info("admin.user.added", username=username, by=current_user(request).id)
         return {"ok": True}
 
     @router.put("/users/{user_id}")
@@ -196,13 +204,13 @@ def build_router(settings: Settings) -> APIRouter:
         return {"ok": True}
 
     @router.delete("/users/{user_id}")
-    async def delete_user(user_id: int) -> dict[str, bool]:
+    async def delete_user(user_id: int, request: Request) -> dict[str, bool]:
         async with session_scope() as session:
             user = await load_user(session, user_id)
             await keep_an_admin(session, leaving=user)
             await revoke_all_for_user(session, user.id)
             await session.delete(user)
-        log.info("admin.user.deleted", username=user.username)
+        log.info("admin.user.deleted", username=user.username, by=current_user(request).id)
         return {"ok": True}
 
     # ----- sign-in ---------------------------------------------------------
@@ -219,6 +227,7 @@ def build_router(settings: Settings) -> APIRouter:
                 "cookie_secure": auth.cookie_secure,
                 "cookie_samesite": auth.cookie_samesite,
                 "external_url": auth.external_url,
+                "trusted_proxies": auth.trusted_proxies,
             },
             "callback_url": callback_url(request, settings),
             "providers": [
@@ -233,14 +242,37 @@ def build_router(settings: Settings) -> APIRouter:
         }
 
     @router.put("/sign-in")
-    async def save_sign_in(body: SignInForm) -> dict[str, bool]:
+    async def save_sign_in(body: SignInForm, request: Request) -> dict[str, bool]:
         external_url = _address(body.external_url).rstrip("/") if body.external_url.strip() else ""
+        proxies = body.trusted_proxies
+        if proxies is None:
+            proxies = settings.auth.trusted_proxies
+        try:
+            proxies = ", ".join(
+                str(network.network_address if network.num_addresses == 1 else network)
+                for network in proxy_networks(proxies)
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                400,
+                "Enter the proxy's own address, such as 172.18.0.2. Separate several by commas.",
+            ) from exc
         config = AuthConfig(
             cookie_name=settings.auth.cookie_name,
-            **body.model_dump(exclude={"external_url"}),
+            **body.model_dump(exclude={"external_url", "trusted_proxies"}),
             external_url=external_url,
+            trusted_proxies=proxies,
         )
         await settings.save_section("auth", config.to_dict())
+        log.info(
+            "admin.sessions.changed",
+            by=current_user(request).id,
+            days=config.session_lifetime_days,
+            idle_hours=config.session_idle_hours,
+            https_only=config.cookie_secure,
+            external_url=config.external_url,
+            trusted_proxies=config.trusted_proxies,
+        )
         return {"ok": True}
 
     @router.post("/providers", status_code=201)
@@ -263,6 +295,7 @@ def build_router(settings: Settings) -> APIRouter:
                     client_secret=settings.secret_box.seal(body.client_secret),
                 )
             )
+        log.info("admin.provider.added", provider=name, by=current_user(request).id)
         await oidc_registry.reload(settings.secret_box)
         return {"ok": True}
 
@@ -302,11 +335,18 @@ def build_router(settings: Settings) -> APIRouter:
                 await session.execute(
                     delete(PendingLink).where(PendingLink.provider_name == row.name)
                 )
+        log.info(
+            "admin.provider.changed",
+            provider=row.name,
+            enabled=body.enabled,
+            new_address=moved,
+            by=current_user(request).id,
+        )
         await oidc_registry.reload(settings.secret_box)
         return {"ok": True}
 
     @router.delete("/providers/{provider_id}")
-    async def remove_provider(provider_id: int) -> dict[str, bool]:
+    async def remove_provider(provider_id: int, request: Request) -> dict[str, bool]:
         async with session_scope() as session:
             row = await _provider(session, provider_id)
             await keep_an_admin(session, without_provider=row.name)
@@ -318,6 +358,7 @@ def build_router(settings: Settings) -> APIRouter:
                 .values(oidc_issuer=row.issuer or row.issuer_url.rstrip("/"))
             )
             await session.delete(row)
+        log.info("admin.provider.removed", provider=row.name, by=current_user(request).id)
         await oidc_registry.reload(settings.secret_box)
         return {"ok": True}
 
@@ -422,9 +463,10 @@ def build_router(settings: Settings) -> APIRouter:
         return {"url": f"{base}/join/{token}"}
 
     @router.delete("/invites/{invite_id}")
-    async def revoke_invite(invite_id: int) -> dict[str, bool]:
+    async def revoke_invite(invite_id: int, request: Request) -> dict[str, bool]:
         async with session_scope() as session:
             await session.execute(delete(Invite).where(Invite.id == invite_id))
+        log.info("admin.invite.cancelled", by=current_user(request).id)
         return {"ok": True}
 
     # ----- logs --------------------------------------------------------------

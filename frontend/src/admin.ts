@@ -42,6 +42,7 @@ interface SignIn {
     cookie_secure: boolean;
     cookie_samesite: string;
     external_url: string;
+    trusted_proxies: string;
   };
   callback_url: string;
   providers: Provider[];
@@ -281,7 +282,7 @@ export class CallbackAddress implements OnDestroy {
     @if (data.value(); as data) {
       <section class="panel section" aria-labelledby="ways"><h2 id="ways">Ways to sign in</h2>
         <nw-row heading="Password" badge="On" tone="good" detail="Always available, so nobody is locked out when single sign-on is down." />
-        <nw-row heading="Sessions" [detail]="'End after ' + data.sessions.session_lifetime_days + ' days' + (data.sessions.session_idle_hours ? ', or ' + data.sessions.session_idle_hours + ' hours without use.' : '.')">
+        <nw-row heading="Sessions" [detail]="'End after ' + data.sessions.session_lifetime_days + ' days, or ' + data.sessions.session_idle_hours + ' hours without use.'">
           <button type="button" aria-label="Edit sessions" (click)="sessions.set(true)">Edit</button></nw-row>
       </section>
       <section class="panel section" aria-labelledby="sso">
@@ -298,11 +299,14 @@ export class CallbackAddress implements OnDestroy {
       </section>
       @if (sessions()) {
         <nw-modal heading="Edit sessions" [run]="saveSessions" (done)="saved()" (dismiss)="close()">
-          <label>Days before signing in again<input type="number" name="session_lifetime_days" [value]="data.sessions.session_lifetime_days" required min="1" max="365"></label>
-          <label>Hours without use before signing out<input type="number" name="session_idle_hours" [value]="data.sessions.session_idle_hours" required min="0" max="8760" aria-describedby="idle-hint"></label>
-          <small id="idle-hint">0 turns this off.</small>
+          <label>Days before signing in again<input type="number" name="session_lifetime_days" [value]="data.sessions.session_lifetime_days" required min="1" max="7" aria-describedby="days-hint"></label>
+          <small id="days-hint">At most 7.</small>
+          <label>Hours without use before signing out<input type="number" name="session_idle_hours" [value]="data.sessions.session_idle_hours" required min="1" max="12" aria-describedby="idle-hint"></label>
+          <small id="idle-hint">At most 12.</small>
           <label>Address people use<input type="url" name="external_url" [value]="data.sessions.external_url" placeholder="https://netwatch.example.com" aria-describedby="address-hint"></label>
           <small id="address-hint">Used for the callback address. Empty means the address in the browser.</small>
+          <label>Trusted proxies<input name="trusted_proxies" [value]="data.sessions.trusted_proxies" maxlength="512" autocomplete="off" autocapitalize="none" placeholder="172.18.0.2" aria-describedby="proxies-hint"></label>
+          <small id="proxies-hint">Addresses of your own reverse proxies, separated by commas. Netwatch believes them about who is signing in. Empty if you have none.</small>
           <label class="check"><input type="checkbox" name="cookie_secure" [checked]="data.sessions.cookie_secure">Only stay signed in over HTTPS</label>
           <label>Cookies from other sites<select class="nw-select" name="cookie_samesite">
             @for (item of sameSite; track item[0]) { <option [value]="item[0]" [selected]="data.sessions.cookie_samesite === item[0]">{{ item[1] }}</option> }
@@ -368,7 +372,7 @@ export class SignInTab {
   readonly unreadable = "The saved one can't be read any more. Enter it again.";
   readonly about = (provider: Provider) => provider.needs_secret ? "Its client secret can't be read any more. Press Edit and enter it again."
     : provider.auto_register ? 'New people get an account the first time they sign in' : 'New people need an account first';
-  readonly sameSite = [['lax', 'Only when following a link (usual)'], ['strict', 'Never'], ['none', 'Always (needs HTTPS)']];
+  readonly sameSite = [['lax', 'Only when following a link (usual)'], ['strict', 'Never']];
 
   close(): void {
     this.sessions.set(false);
@@ -419,7 +423,6 @@ export class SignInTab {
     if (secure && !this.data.value()!.sessions.cookie_secure && !isSecureContext) {
       throw new Error('This page is not on HTTPS, so that would sign you out for good. Open Netwatch at its HTTPS address first.');
     }
-    if (!secure && data.get('cookie_samesite') === 'none') throw new Error('Allowing other sites needs the HTTPS option too.');
     return this.api.send('PUT', '/api/ui/admin/sign-in', values(data, ['session_lifetime_days', 'session_idle_hours'], ['cookie_secure']));
   };
   readonly save = (data: FormData) => this.api.send(this.editing() ? 'PUT' : 'POST',

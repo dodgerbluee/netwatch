@@ -24,10 +24,13 @@ from netwatch.db.models import Avatar, Policy, User
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
 from netwatch.version import RELEASES_URL, VERSION
+from netwatch.web.pictures import picture_size
 
 log = get_logger(__name__)
 
 MAX_AVATAR_BYTES = 256 * 1024
+# The page sends a square this wide. A small file can unpack to something enormous.
+AVATAR_SIZE = 256
 AVATAR_TYPES = {b"\xff\xd8\xff": "image/jpeg", b"\x89PNG": "image/png"}
 
 
@@ -138,7 +141,9 @@ def build_router(settings: Settings) -> APIRouter:
             row.username, row.email = username, email
             await save_unique(session)
         if username != user.username:
-            log.info("auth.username.changed", old=user.username, new=username, by=user.id)
+            log.info("auth.username.changed", old=user.username, new=username)
+        if email != user.email or body.display_name.strip() != user.display_name:
+            log.info("auth.profile.changed", username=username)
         return {"ok": True}
 
     @router.put("/account/password")
@@ -179,10 +184,16 @@ def build_router(settings: Settings) -> APIRouter:
         )
         if not media_type:
             raise HTTPException(400, "Choose a JPEG or PNG picture.")
+        size = picture_size(data)
+        if size is None or not all(0 < side <= AVATAR_SIZE for side in size):
+            raise HTTPException(
+                400, f"The picture can be at most {AVATAR_SIZE} by {AVATAR_SIZE} pixels."
+            )
         async with session_scope() as session:
             await session.merge(
                 Avatar(user_id=current_user(request).id, media_type=media_type, data=data)
             )
+        log.info("auth.picture.changed", username=current_user(request).username)
         return {"ok": True}
 
     @router.delete("/account/avatar")
@@ -191,6 +202,7 @@ def build_router(settings: Settings) -> APIRouter:
             row = await session.get(Avatar, current_user(request).id)
             if row is not None:
                 await session.delete(row)
+        log.info("auth.picture.removed", username=current_user(request).username)
         return {"ok": True}
 
     @router.post("/account/sso/{provider}")
@@ -215,6 +227,7 @@ def build_router(settings: Settings) -> APIRouter:
         await confirm_password(request, body.current_password)
         async with session_scope() as session:
             forget_sso(await load_user(session, user.id))
+        log.info("oidc.disconnected", username=user.username)
         return {"ok": True}
 
     @router.delete("/account")
@@ -233,6 +246,7 @@ def build_router(settings: Settings) -> APIRouter:
     async def sign_out(request: Request, response: Response) -> dict[str, bool]:
         async with session_scope() as session:
             await revoke_session(session, request.state.token)
+        log.info("auth.sign_out", username=current_user(request).username)
         response.delete_cookie(settings.auth.cookie_name, path="/")
         return {"ok": True}
 

@@ -217,7 +217,7 @@ export async function copy(value: string): Promise<void> {
               } }
             </nw-row>
           }
-          <nw-row heading="This device" [detail]="'Signed in until ' + (session().signed_in_until | date:'medium') + (session().idle_hours ? ', or ' + session().idle_hours + ' hours without use.' : '.')">
+          <nw-row heading="This device" [detail]="'Signed in until ' + (session().signed_in_until | date:'medium') + ', or ' + session().idle_hours + ' hours without use.'">
             <button type="button" (click)="signOut()">Sign out</button></nw-row>
         </section>
       }

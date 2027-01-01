@@ -34,7 +34,7 @@ from netwatch.db import migrate
 from netwatch.db.models import Invite, OAuthProvider, OAuthState, User
 from netwatch.db.session import dispose_engine, init_db, session_scope
 from netwatch.web.app import create_app
-from tests.test_accounts import NEW_PASSWORD, UNIFI, finish, person, sso
+from tests.test_accounts import NEW_PASSWORD, UNIFI, finish, person, png, sso
 from tests.test_web_security import PASSWORD, app, browser, login, user_id
 
 __all__ = ["app", "sso"]
@@ -803,7 +803,7 @@ async def test_a_stolen_session_without_a_password_proves_nothing(app, sso, monk
         # Name and picture need no proof.
         named = await client.put(url + "/profile", json=same | {"display_name": "Jamie"})
         assert named.is_success
-        assert (await client.put(url + "/avatar", content=b"\x89PNG")).is_success
+        assert (await client.put(url + "/avatar", content=png(256, 256))).is_success
     now = await person("viewer")
     assert (now.username, now.email, now.display_name) == ("viewer", "odd", "Jamie")
     assert (now.oidc_subject, now.password_hash) == ("s-1", "")

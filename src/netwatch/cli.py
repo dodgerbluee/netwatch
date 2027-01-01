@@ -56,5 +56,10 @@ def reset_password(settings: Settings, username: str) -> int:
         made = "SELECT 1 FROM pragma_table_info('invites') WHERE name = 'created_by'"
         if conn.execute(made).fetchone():
             conn.execute("DELETE FROM invites WHERE created_by = ?", (row[0],))
+        # Half-finished single sign-on connections. Older databases have no such column or table.
+        for table, column in (("oauth_states", "link_user_id"), ("pending_links", "user_id")):
+            there = "SELECT 1 FROM pragma_table_info(?) WHERE name = ?"
+            if conn.execute(there, (table, column)).fetchone():
+                conn.execute(f"DELETE FROM {table} WHERE {column} = ?", (row[0],))  # noqa: S608
     print(f"{name} can now sign in with the new password.")
     return 0

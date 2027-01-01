@@ -167,6 +167,7 @@ def _register_routes(app: FastAPI) -> None:
             raise HTTPException(400, "Enter a name.")
         async with session_scope() as session:
             await session.execute(update(Device).where(Device.mac == mac).values(name=new_name))
+        log.info("ui.device.renamed", mac=mac, by=guard.current_user(request).id)
         if settings.unifi.configured:
             from netwatch.unifi.client import UnifiClient
 
@@ -187,6 +188,7 @@ def _register_routes(app: FastAPI) -> None:
             if device is None:
                 raise HTTPException(404, "Device not found")
             device.owner = owner.strip()
+        log.info("ui.device.owner_changed", mac=device.mac, by=guard.current_user(request).id)
         return mutation_response(request)
 
     async def change(mac: str, request: Request) -> JSONResponse:
@@ -201,6 +203,7 @@ def _register_routes(app: FastAPI) -> None:
     @app.post("/policies/{ssid:path}", dependencies=[Depends(guard.require_admin)])
     async def update_policy(
         ssid: str,
+        request: Request,
         internal_name: Annotated[str, Form()] = "",
         vlan: Annotated[int | None, Form()] = None,
         allow_kinds: Annotated[str, Form()] = "",
@@ -226,15 +229,17 @@ def _register_routes(app: FastAPI) -> None:
                 block_wrong_ssid=block_wrong_ssid,
                 description=description,
             )
+        log.info("ui.policy.saved", ssid=policy.ssid, by=guard.current_user(request).id)
         return {"ssid": policy.ssid, "ok": True}
 
     @app.delete("/policies/{ssid:path}", dependencies=[Depends(guard.require_admin)])
-    async def delete_policy(ssid: str) -> dict[str, bool]:
+    async def delete_policy(ssid: str, request: Request) -> dict[str, bool]:
         async with session_scope() as session:
             policy = await get_policy(session, ssid)
             if policy is None:
                 raise HTTPException(404, "That policy was already deleted.")
             await session.delete(policy)
+        log.info("ui.policy.deleted", ssid=ssid, by=guard.current_user(request).id)
         return {"ok": True}
 
     # ----- Export / Import ----------------------------------------------
@@ -257,6 +262,7 @@ def _register_routes(app: FastAPI) -> None:
             log.warning("ui.export.failed", error=repr(exc))
             raise HTTPException(500, "The database could not be exported. See Logs.") from exc
 
+        log.info("ui.export", by=guard.current_user(request).id)
         return FileResponse(
             path=snapshot,
             filename=snapshot.name,
@@ -294,6 +300,7 @@ def _register_routes(app: FastAPI) -> None:
             if supervisor is not None:
                 await supervisor.pause_all()
             await restore_snapshot(settings, upload)
+            log.info("ui.import", by=guard.current_user(request).id)
         except ValueError as exc:
             log.warning("ui.import.rejected", error=str(exc))
             raise HTTPException(400, str(exc)) from exc
@@ -319,6 +326,7 @@ def _register_routes(app: FastAPI) -> None:
         # Prefer the header: query strings end up in proxy logs and history.
         supplied = request.headers.get("X-API-Key") or key
         if not stored_key or not hmac.compare_digest(supplied.encode(), stored_key.encode()):
+            log.warning("debug_api.refused", address=guard.client_address(request))
             raise HTTPException(401, "invalid or missing API key")
 
         mac_filter = normalize_mac(request.query_params.get("mac", ""))
@@ -421,3 +429,9 @@ async def _change_access(request: Request, mac: str, action: str, **kwargs: Any)
         )
     except LookupError as exc:
         raise HTTPException(404, "Device not found") from exc
+    log.info(
+        "ui.device.access_changed",
+        mac=normalize_mac(mac),
+        action=action,
+        by=guard.current_user(request).id,
+    )

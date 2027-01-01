@@ -107,6 +107,7 @@ async def init_db(settings: Settings) -> None:
 
     # Load DB-backed config into the settings object.
     await settings.load_from_db()
+    await _shorten_sessions(settings)
 
     from netwatch.auth.oidc import registry as oidc_registry
 
@@ -115,6 +116,36 @@ async def init_db(settings: Settings) -> None:
     from netwatch.auth.access import report_locked_out
 
     await report_locked_out()
+
+
+async def _shorten_sessions(settings: Settings) -> None:
+    """Earlier versions allowed longer sessions. The saved limits and the sessions that are
+    open now come down to what is allowed.
+    """
+    from sqlalchemy import text
+
+    from netwatch.config import MAX_SESSION_DAYS
+    from netwatch.db.config_store import get_config
+
+    saved = await get_config("auth")
+    allowed = settings.auth.to_dict()
+    limits = ("session_lifetime_days", "session_idle_hours", "cookie_samesite")
+    if saved and any(saved.get(key) != allowed[key] for key in limits):
+        await settings.save_section("auth", allowed)
+        log.info(
+            "auth.sessions.limited",
+            days=allowed["session_lifetime_days"],
+            idle_hours=allowed["session_idle_hours"],
+            help="Longer sessions are no longer allowed, so some people sign in again.",
+        )
+    async with session_scope() as session:
+        await session.execute(
+            text(
+                "UPDATE sessions SET expires_at = datetime(created_at, :longest) "
+                "WHERE expires_at > datetime(created_at, :longest, '+1 minute')"
+            ),
+            {"longest": f"+{MAX_SESSION_DAYS} days"},
+        )
 
 
 async def _encrypt_plain_secrets(settings: Settings) -> None:
