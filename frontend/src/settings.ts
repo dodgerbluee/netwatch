@@ -267,7 +267,7 @@ export async function copy(value: string): Promise<void> {
         </nw-confirm>
       }
       @case ('disconnect') {
-        <nw-confirm [heading]="'Disconnect ' + providerName() + '?'" description="You will sign in with your password." action="Disconnect" [run]="disconnect" (done)="saved()" (dismiss)="open.set('')">
+        <nw-confirm [heading]="'Disconnect ' + providerName() + '?'" description="You will sign in with your username and password." action="Disconnect" [run]="disconnect" (done)="saved()" (dismiss)="open.set('')">
           <label>Current password<input type="password" name="current_password" required autocomplete="current-password"></label>
         </nw-confirm>
       }

@@ -402,9 +402,11 @@ for (const width of [390, 1280]) test(`making an admin asks for your own passwor
   await page.goto('/admin/sign-in');
   await page.getByRole('button', { name: 'Add provider' }).click();
   await expect(mine).toBeVisible();
+  await expect(dialog.getByRole('switch', { name: 'Create accounts' })).not.toBeChecked();
+  await expect(dialog.getByRole('switch', { name: 'On', exact: true })).toBeChecked();
   // On a small screen the form scrolls, and nothing ends up under the buttons.
   await page.setViewportSize({ width, height: 600 });
-  const hint = dialog.getByText('Changing how people sign in needs your own password.');
+  const hint = dialog.getByText('Needed to add a provider');
   await hint.scrollIntoViewIfNeeded();
   await expect(hint).toBeInViewport({ ratio: 1 });
   const buttons = await dialog.getByRole('button', { name: 'Cancel' }).boundingBox();
@@ -413,7 +415,7 @@ for (const width of [390, 1280]) test(`making an admin asks for your own passwor
   await page.setViewportSize({ width, height: 844 });
   const label = 'Invented ' + width;
   await dialog.getByLabel('Name on the button').fill(label);
-  await dialog.getByLabel('Issuer address').fill('https://id.example.com');
+  await dialog.getByLabel('Address', { exact: true }).fill('https://id.example.com');
   await dialog.getByLabel('Client ID').fill('netwatch');
   await dialog.getByLabel('Client secret').fill('invented-secret');
   await mine.fill('wrong');
@@ -424,24 +426,87 @@ for (const width of [390, 1280]) test(`making an admin asks for your own passwor
   await expect(dialog).toHaveCount(0);
   await page.getByRole('button', { name: 'Edit ' + label }).click();
   await dialog.getByLabel('Name on the button').fill(label + ' again');
-  await dialog.getByLabel('Show on the sign-in page').uncheck();
+  await dialog.getByRole('switch', { name: 'On', exact: true }).uncheck();
   await expect(mine).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toHaveCount(0);
   await page.getByRole('button', { name: `Edit ${label} again` }).click();
-  await dialog.getByLabel('Show on the sign-in page').check();
+  await dialog.getByRole('switch', { name: 'On', exact: true }).check();
   await mine.fill(PASSWORD);
+  await expect(dialog.getByText('Needed to turn a provider on')).toBeVisible();
   await shot('provider-edit');
   await dialog.getByRole('button', { name: 'Save' }).click();
   await expect(dialog).toHaveCount(0);
   await page.getByRole('button', { name: `Remove ${label} again` }).click();
   await dialog.getByRole('button', { name: 'Remove' }).click();
-  await expect(page.getByText('No providers yet.')).toBeVisible();
+  await expect(page.getByText('Add an OpenID Connect provider, such as Authentik')).toBeVisible();
 
   await page.goto('/admin/backups');
   await page.getByRole('button', { name: 'Import database' }).click();
   await expect(mine).toBeVisible();
   await shot('import');
+});
+
+for (const width of [390, 1280]) test(`the provider popup gives the callback address and tests beside its button at ${width}px`, async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.setViewportSize({ width, height: 844 });
+  await signIn(page, '/admin/sign-in');
+  await page.getByRole('button', { name: 'Add provider' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByRole('heading', { level: 3 })).toHaveText(['Set up at your provider', 'Bring back from your provider', 'Finish here']);
+  expect(await dialog.locator('.modal-body').evaluate(body => [body.scrollTop, body.scrollWidth - body.clientWidth])).toEqual([0, 0]);
+
+  const address = new URL('/auth/oidc/callback', page.url()).href;
+  await expect(dialog.getByText(address, { exact: true })).toBeVisible();
+  const button = dialog.getByRole('button', { name: 'Copy callback address' });
+  await button.click();
+  await expect(button).toHaveText('Copied');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(address);
+  await expect(button).toHaveText('Copy');
+  await page.evaluate(() => { navigator.clipboard.writeText = () => Promise.reject(new Error('denied')); });
+  await button.click();
+  await expect(dialog.getByText('Could not copy. Select the address and copy it yourself.')).toBeVisible();
+
+  // The result stands beside Test, until something changes.
+  const test = dialog.getByRole('button', { name: 'Test', exact: true });
+  await expect(test).toBeDisabled();
+  const field = dialog.getByLabel('Address', { exact: true });
+  await field.fill('ftp://id.example.com');
+  await test.click();
+  await expect(dialog.getByText('The address must start with http:// or https://.')).toBeVisible();
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await field.fill('http://127.0.0.1:' + (Number(new URL(page.url()).port) + 1));
+  await expect(dialog.getByText('Tries these settings without saving')).toBeVisible();
+  const more = 'The address works. Enter the client ID and secret to check those too.';
+  await test.click();
+  await expect(dialog.getByText(more)).toBeVisible();
+  await dialog.getByLabel('Client ID').fill('netwatch');
+  await dialog.getByLabel('Client secret').fill('wrong');
+  await test.click();
+  await expect(dialog.getByText('The provider does not accept this client ID and secret (invalid_client)')).toBeVisible();
+  await dialog.getByLabel('Client secret').fill('invented-secret');
+  await test.click();
+  await expect(dialog.getByText('It works', { exact: true })).toBeVisible();
+
+  // The saved secret is tried while the address and client stay the same, here and in the row.
+  const label = 'Tested ' + width;
+  await dialog.getByLabel('Name on the button').fill(label);
+  await dialog.getByLabel('Your current password').fill(PASSWORD);
+  await dialog.getByRole('button', { name: 'Add provider' }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: 'Test ' + label }).click();
+  await expect(page.getByText(label + ' works')).toBeVisible();
+  await page.getByRole('button', { name: 'Edit ' + label }).click();
+  await test.click();
+  await expect(dialog.getByText('It works', { exact: true })).toBeVisible();
+  await dialog.getByLabel('Client ID').fill('other');
+  await test.click();
+  await expect(dialog.getByText(more)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('dialog', { name: 'Discard changes?' }).getByRole('button', { name: 'Discard changes' }).click();
+  await page.getByRole('button', { name: 'Remove ' + label }).click();
+  await dialog.getByRole('button', { name: 'Remove' }).click();
+  await expect(page.getByText('Add an OpenID Connect provider, such as Authentik')).toBeVisible();
 });
 
 test('an admin without a password is told who can set one', async ({ page }, testInfo) => {

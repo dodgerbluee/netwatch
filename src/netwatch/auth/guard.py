@@ -249,10 +249,12 @@ def forget_attempt(counted: Counted) -> None:
 
 def _device_mark(settings: Settings, device: str, user: User) -> str:
     """Signs the id, which nobody chooses, never the name. JSON keeps the parts apart.
-    A new password has a new hash, which ends every older mark.
+    A new password has a new hash, which ends every older mark, and disconnecting single
+    sign-on ends the marks given while it was connected.
     """
     key = settings.auth.cookie_secret.encode()
-    signed = json.dumps(["known device", device, user.id, user.password_hash])
+    parts = ["known device", device, user.id, user.password_hash]
+    signed = json.dumps([*parts, user.oidc_subject] if user.oidc_subject else parts)
     return hmac.new(key, signed.encode(), hashlib.sha256).hexdigest()
 
 

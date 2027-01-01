@@ -111,12 +111,21 @@ async def revoke_session(session: AsyncSession, token: str) -> None:
 async def revoke_all_for_user(
     session: AsyncSession, user_id: int, *, except_token: str | None = None
 ) -> int:
-    """End everything someone started: sessions, unused invites and half-finished
-    single sign-on connections, which could otherwise let them back in. Returns the
-    number of sessions removed.
+    """End everything someone started, unused invites included, which could otherwise
+    let them back in. Returns the number of sessions removed.
     """
 
     await session.execute(delete(Invite).where(Invite.created_by == user_id))
+    return await sign_out_everywhere(session, user_id, except_token=except_token)
+
+
+async def sign_out_everywhere(
+    session: AsyncSession, user_id: int, *, except_token: str | None = None
+) -> int:
+    """End sessions and half-finished single sign-on connections. Returns the number of
+    sessions removed.
+    """
+
     await session.execute(delete(OAuthState).where(OAuthState.link_user_id == user_id))
     await session.execute(delete(PendingLink).where(PendingLink.user_id == user_id))
 

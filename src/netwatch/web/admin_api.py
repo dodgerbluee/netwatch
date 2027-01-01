@@ -14,19 +14,27 @@ from sqlalchemy import delete, select, update
 from netwatch.auth.access import can_sign_in, keep_an_admin
 from netwatch.auth.guard import confirm_password, current_user, require_admin
 from netwatch.auth.oidc import registry as oidc_registry
-from netwatch.auth.oidc.discovery import fetch_discovery, invalidate_cache
+from netwatch.auth.oidc.discovery import invalidate_cache
+from netwatch.auth.oidc.providers import GenericOIDCProvider
 from netwatch.auth.oidc_routes import callback_url
-from netwatch.auth.sessions import revoke_all_for_user, token_hash
+from netwatch.auth.sessions import revoke_all_for_user, sign_out_everywhere, token_hash
 from netwatch.config import AuthConfig, Settings
 from netwatch.db.migrate import stored_copies
-from netwatch.db.models import Invite, OAuthProvider, OAuthProviderKind, User, UserSource
+from netwatch.db.models import (
+    Invite,
+    OAuthProvider,
+    OAuthProviderKind,
+    PendingLink,
+    User,
+    UserSource,
+)
 from netwatch.db.session import session_scope
-from netwatch.health import describe
 from netwatch.logging import get_logger, recent_logs
 from netwatch.web.account_api import (
     avatar_urls,
     checked_hash,
     clean_email,
+    forget_sso,
     load_user,
     new_username,
     save_unique,
@@ -76,8 +84,13 @@ class ProviderForm(BaseModel):
     current_password: str = ""
 
 
-class Issuer(BaseModel):
-    issuer_url: str
+class ProviderTest(BaseModel):
+    """Settings to try. With an id, what is left out is as saved."""
+
+    id: int | None = None
+    issuer_url: str | None = None
+    client_id: str | None = None
+    client_secret: str = ""
 
 
 def _address(value: str) -> str:
@@ -162,6 +175,24 @@ def build_router(settings: Settings) -> APIRouter:
                     session, user_id, except_token=request.state.token if mine else None
                 )
         log.info("admin.user.changed", username=username, by=current_user(request).id)
+        return {"ok": True}
+
+    @router.delete("/users/{user_id}/sso")
+    async def disconnect_user(user_id: int, request: Request) -> dict[str, bool]:
+        me = current_user(request)
+        if user_id == me.id:
+            raise HTTPException(
+                400, "Disconnect your own single sign-on in Settings, under Account."
+            )
+        async with session_scope() as session:
+            user = await load_user(session, user_id)
+            if not user.oidc_subject:
+                raise HTTPException(409, "They are not connected to single sign-on.")
+            if not user.password_hash:
+                raise HTTPException(409, "Set a password first, or they can't get in")
+            forget_sso(user)
+            await sign_out_everywhere(session, user.id)
+        log.info("admin.user.sso_disconnected", username=user.username, by=me.id)
         return {"ok": True}
 
     @router.delete("/users/{user_id}")
@@ -252,7 +283,7 @@ def build_router(settings: Settings) -> APIRouter:
             if moved and not body.client_secret:
                 raise HTTPException(400, "The address changed, so enter the client secret again.")
             if not body.client_secret and _unreadable(settings, row):
-                raise HTTPException(400, "The saved secret cannot be read. Enter it again.")
+                raise HTTPException(400, "The saved one can't be read any more. Enter it again.")
             if row.enabled and not body.enabled:
                 await keep_an_admin(session, without_provider=row.name)
             if body.client_secret:
@@ -260,11 +291,16 @@ def build_router(settings: Settings) -> APIRouter:
             for key, value in values.items():
                 setattr(row, key, value)
             if moved:
-                # The same service at a new address: the people connected to it stay
-                # connected, and its new issuer is recorded when each signs in.
+                # Another address may be another service, where the same subject is someone
+                # else. Everyone connects again, with their password.
                 row.issuer = ""
                 await session.execute(
-                    update(User).where(User.oidc_provider == row.name).values(oidc_issuer="")
+                    update(User)
+                    .where(User.oidc_provider == row.name)
+                    .values(oidc_provider="", oidc_issuer="", oidc_subject="")
+                )
+                await session.execute(
+                    delete(PendingLink).where(PendingLink.provider_name == row.name)
                 )
         await oidc_registry.reload(settings.secret_box)
         return {"ok": True}
@@ -286,14 +322,42 @@ def build_router(settings: Settings) -> APIRouter:
         return {"ok": True}
 
     @router.post("/providers/test")
-    async def test_provider(body: Issuer) -> dict[str, str]:
-        issuer = _address(body.issuer_url)
+    async def test_provider(body: ProviderTest, request: Request) -> dict[str, Any]:
+        saved = None
+        if body.id is not None:
+            async with session_scope() as session:
+                saved = await _provider(session, body.id)
+        address, client_id, secret = body.issuer_url, body.client_id, body.client_secret
+        if saved is not None:
+            address = saved.issuer_url if address is None else address
+            client_id = saved.client_id if client_id is None else client_id
+        issuer, client_id = _address(address or ""), (client_id or "").strip()
+        # The saved secret only goes where it was saved for, never to another address.
+        if (
+            not secret
+            and saved is not None
+            and _same_address(issuer, saved.issuer_url)
+            and client_id == saved.client_id
+        ):
+            try:
+                secret = settings.secret_box.open(saved.client_secret)
+            except ValueError:
+                return {
+                    "works": False,
+                    "reason": "The saved one can't be read any more. Enter it again.",
+                }
         invalidate_cache(issuer)
-        try:
-            await fetch_discovery(issuer)
-        except Exception as exc:
-            raise HTTPException(502, describe(exc)) from exc
-        return {"message": "The service answered at this address."}
+        provider = GenericOIDCProvider(
+            OAuthProvider(
+                name="test",
+                display_name="test",
+                issuer_url=issuer,
+                client_id=client_id,
+                client_secret=secret,
+            )
+        )
+        result = await provider.check(redirect_uri=callback_url(request, settings))
+        return {"works": result.works, "reason": result.reason}
 
     # ----- copies made before upgrades and imports ----------------------------
 
@@ -383,8 +447,12 @@ def _provider_values(body: ProviderForm) -> dict[str, Any]:
     }
 
 
+def _same_address(one: str, other: str) -> bool:
+    return one.strip().rstrip("/") == other.strip().rstrip("/")
+
+
 def _moved(body: ProviderForm, row: OAuthProvider) -> bool:
-    return row.issuer_url.rstrip("/") != body.issuer_url.strip().rstrip("/")
+    return not _same_address(row.issuer_url, body.issuer_url)
 
 
 def _needs_proof(body: ProviderForm, row: OAuthProvider) -> bool:
