@@ -114,12 +114,20 @@ class Supervisor:
         for t in self._tasks:
             if t.name != name:
                 continue
-            if t.task and not t.task.done():
-                t.task.cancel()
-                with contextlib.suppress(TimeoutError, asyncio.CancelledError):
-                    await asyncio.wait_for(t.task, timeout=5)
+            await self._cancel(t)
             self._start_task(t)
             return
+
+    async def _cancel(self, t: _SupervisedTask) -> None:
+        if t.task and not t.task.done():
+            t.task.cancel()
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                await asyncio.wait_for(t.task, timeout=5)
+
+    async def pause_all(self) -> None:
+        """Until `restart_all`, nothing in the background writes to the database."""
+        for t in self._tasks:
+            await self._cancel(t)
 
     async def restart_all(self) -> None:
         for t in self._tasks:

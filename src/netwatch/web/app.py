@@ -286,10 +286,13 @@ def _register_routes(app: FastAPI) -> None:
 
         folder = Path(tempfile.mkdtemp(prefix="netwatch-import-"))
         upload = folder / "uploaded.db"
+        supervisor = getattr(request.app.state, "supervisor", None)
         try:
             with upload.open("wb") as fh:
                 while chunk := await snapshot.read(1 << 20):
                     fh.write(chunk)
+            if supervisor is not None:
+                await supervisor.pause_all()
             await restore_snapshot(settings, upload)
         except ValueError as exc:
             log.warning("ui.import.rejected", error=str(exc))
@@ -299,9 +302,8 @@ def _register_routes(app: FastAPI) -> None:
             raise HTTPException(500, "The database could not be imported. See Logs.") from exc
         finally:
             shutil.rmtree(folder, ignore_errors=True)
-        supervisor = getattr(request.app.state, "supervisor", None)
-        if supervisor is not None:
-            await supervisor.restart_all()
+            if supervisor is not None:
+                await supervisor.restart_all()
         return {"ok": True}
 
     # ----- Debug API -------------------------------------------------------

@@ -246,6 +246,10 @@ netwatch/cmd/flag       {"mac": "..."}
 passwords for UniFi, MQTT, and other services in readable form, so that it works on another
 machine. Keep it private.
 
+An import waits until everything is saved, then keeps the database it replaces as
+`/data/netwatch.db.pre-restore-<time>`. Every import keeps its own copy until you delete it in
+**Admin → Backups**.
+
 To upgrade, pull the new image and start it again:
 
 ```bash
@@ -253,8 +257,10 @@ docker compose pull && docker compose up -d
 ```
 
 An upgrade needs free space for a copy of the database and 17 MB more. Without it, Netwatch
-changes nothing and says how much to free. When an upgrade changes the database, it first saves a
-copy in `/data/backups` and keeps the last three. **These copies stay readable.** One made before
+changes nothing and says how much to free. When an upgrade changes the database, it first saves and
+checks a copy in `/data/backups`. Without a good copy the upgrade does not begin. An upgrade that
+keeps failing keeps its first copy and its latest one, and one that works keeps the last three.
+**These copies stay readable.** One made before
 passwords were encrypted holds the passwords for UniFi, MQTT, and other services, and sign-ins
 that may still work, as plain text. Once the new version works, delete them in **Admin →
 Backups**. To go back to an older version, stop Netwatch, replace `/data/netwatch.db` with that

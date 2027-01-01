@@ -741,7 +741,8 @@ async def test_odd_files_among_the_copies_are_skipped(app, tmp_path):
         rows = (await client.get("/api/ui/admin/backups")).json()
         assert [row["name"] for row in rows] == ["netwatch-schema0-a.db"]
     for _ in range(4):  # Pruning steps over them too.
-        migrate.back_up(app.state.settings.db_path, 1)
+        migrate.back_up(app.state.settings.db_path, migrate.LATEST)
+        migrate.tidy_copies(app.state.settings.db_path)
     assert (folder / "netwatch-schema0-d.db").is_dir()
     assert len(migrate.stored_copies(app.state.settings.db_path)) == migrate.BACKUPS_KEPT
 
