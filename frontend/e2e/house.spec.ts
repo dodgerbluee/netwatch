@@ -499,7 +499,7 @@ for (const width of [390, 1280]) test(`the provider popup gives the callback add
   await expect(dialog.getByText('The provider does not accept this client ID and secret (invalid_client)')).toBeVisible();
   await dialog.getByLabel('Client secret').fill('invented-secret');
   await test.click();
-  await expect(dialog.getByText('It works', { exact: true })).toBeVisible();
+  await expect(dialog.locator('.badge.good', { hasText: 'It works' })).toBeVisible();
 
   // The saved secret is tried while the address and client stay the same, here and in the row.
   const label = 'Tested ' + width;
@@ -511,7 +511,7 @@ for (const width of [390, 1280]) test(`the provider popup gives the callback add
   await expect(page.getByText(label + ' works')).toBeVisible();
   await page.getByRole('button', { name: 'Edit ' + label }).click();
   await test.click();
-  await expect(dialog.getByText('It works', { exact: true })).toBeVisible();
+  await expect(dialog.locator('.badge.good', { hasText: 'It works' })).toBeVisible();
   await dialog.getByLabel('Client ID').fill('other');
   await test.click();
   await expect(dialog.getByText(more)).toBeVisible();

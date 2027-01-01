@@ -5,7 +5,7 @@ import { Connections } from './connections';
 import { Icon } from './icon';
 import { copy, currentTab, values } from './settings';
 import { Avatar } from './shell';
-import { Confirm, Modal, Row, Toasts } from './ui';
+import { Confirm, Modal, Row, Toasts, WORKS } from './ui';
 
 interface Person {
   id: number;
@@ -89,8 +89,6 @@ export class OwnPassword {
   readonly purpose = input.required<string>();
   readonly user = computed(() => this.api.session()!.user);
 }
-
-const WORKS = 'It works';
 
 /** What is in the form that an event came from. */
 const typed = (event: Event) => new FormData((event.target as HTMLInputElement).form!);
