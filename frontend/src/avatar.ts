@@ -3,7 +3,7 @@ import { Avatar } from './shell';
 
 const SIZE = 256;
 
-/** The picture part of Edit profile. Nothing is sent until the dialog is saved. */
+/** Chooses and crops a picture. Nothing is sent until the dialog is saved. */
 @Component({
   selector: 'nw-avatar-field',
   imports: [Avatar],
@@ -71,7 +71,8 @@ export class AvatarField {
     // Keep the square covered.
     this.x = Math.max(-(width - SIZE) / 2, Math.min((width - SIZE) / 2, this.x));
     this.y = Math.max(-(height - SIZE) / 2, Math.min((height - SIZE) / 2, this.y));
-    context.fillStyle = 'white';
+    // A JPEG has no transparency, so this shows through.
+    context.fillStyle = getComputedStyle(this.canvas().nativeElement).backgroundColor;
     context.fillRect(0, 0, SIZE, SIZE);
     context.drawImage(image, (SIZE - width) / 2 + this.x, (SIZE - height) / 2 + this.y, width, height);
   }

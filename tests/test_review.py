@@ -34,7 +34,7 @@ from netwatch.db import migrate
 from netwatch.db.models import Invite, OAuthProvider, OAuthState, User
 from netwatch.db.session import dispose_engine, init_db, session_scope
 from netwatch.web.app import create_app
-from tests.test_accounts import NEW_PASSWORD, UNIFI, finish, person, sso
+from tests.test_accounts import NEW_PASSWORD, UNIFI, finish, person, png, sso
 from tests.test_web_security import PASSWORD, app, browser, login, user_id
 
 __all__ = ["app", "sso"]
@@ -247,8 +247,8 @@ def start(tmp_path):
     data.mkdir()
     script = (Path(__file__).parents[1] / "docker-entrypoint.sh").read_text()
     entry = tmp_path / "entry.sh"
-    # `netwatch` is not a user on this machine, so ask for files that are not root's instead.
-    entry.write_text(script.replace("! -user netwatch", "! -user 0"))
+    # Nothing here belongs to root, so hand over what is not root's instead.
+    entry.write_text(script.replace("-user 0", "! -user 0"))
     for name, body in {
         "id": "echo 0",
         "chown": f'echo "$@" >> {log}',
@@ -266,16 +266,28 @@ def start(tmp_path):
     return data, run
 
 
-def test_the_entrypoint_never_changes_what_a_link_points_to(start, tmp_path):
+def test_the_entrypoint_hands_over_only_what_netwatch_writes(start, tmp_path):
     data, run = start
     outside = tmp_path / "outside"
     outside.write_text("not ours")
-    (data / "link").symlink_to(outside)
-    owned, started = run()
+    for folder in ("backups", "other"):
+        (data / folder).mkdir()
+    ours = [
+        "netwatch.db",
+        "netwatch.db.pre-restore",
+        ".cookie_secret",
+        "backups/netwatch-schema1.db",
+    ]
+    others = ["compose.yaml", ".env", "other/netwatch.db", "backups/mine.tar", "netwatch.db.old"]
+    for name in ours + others:
+        (data / name).write_text("x")
+    (data / "netwatch.db-wal").symlink_to(outside)
+    *owned, started = run()
     assert started == "started as netwatch"
-    assert owned.startswith("-h netwatch:netwatch ")
-    assert f"{data}/./link" in owned
-    assert str(outside) not in owned
+    assert all(line.startswith("-h netwatch:netwatch ") for line in owned)
+    changed = {path for line in owned for path in line.split()[2:]}
+    home = data.resolve()
+    assert changed == {str(home / name) for name in [*ours, "backups"]}
 
 
 def test_a_read_only_file_does_not_bring_root_back(start):
@@ -291,7 +303,7 @@ def test_a_read_only_file_does_not_bring_root_back(start):
 
 def test_root_stays_only_when_a_file_could_not_be_handed_over(start):
     data, run = start
-    (data / "netwatch.db").symlink_to("/etc/passwd")  # Not ours, and not writable.
+    (data / "netwatch.db").symlink_to("/bin/ls")  # Not ours, and not writable.
     assert run()[-1] == "started as root"
 
 
@@ -741,7 +753,8 @@ async def test_odd_files_among_the_copies_are_skipped(app, tmp_path):
         rows = (await client.get("/api/ui/admin/backups")).json()
         assert [row["name"] for row in rows] == ["netwatch-schema0-a.db"]
     for _ in range(4):  # Pruning steps over them too.
-        migrate.back_up(app.state.settings.db_path, 1)
+        migrate.back_up(app.state.settings.db_path, migrate.LATEST)
+        migrate.tidy_copies(app.state.settings.db_path)
     assert (folder / "netwatch-schema0-d.db").is_dir()
     assert len(migrate.stored_copies(app.state.settings.db_path)) == migrate.BACKUPS_KEPT
 
@@ -802,7 +815,7 @@ async def test_a_stolen_session_without_a_password_proves_nothing(app, sso, monk
         # Name and picture need no proof.
         named = await client.put(url + "/profile", json=same | {"display_name": "Jamie"})
         assert named.is_success
-        assert (await client.put(url + "/avatar", content=b"\x89PNG")).is_success
+        assert (await client.put(url + "/avatar", content=png(256, 256))).is_success
     now = await person("viewer")
     assert (now.username, now.email, now.display_name) == ("viewer", "odd", "Jamie")
     assert (now.oidc_subject, now.password_hash) == ("s-1", "")

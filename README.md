@@ -31,6 +31,8 @@ approve it from the web UI or a phone notification.
   show only them) on the Devices and Networks pages. This never affects policy.
 - **Accounts** — username and password, with optional single sign-on through any
   OpenID Connect provider. Administrators manage people, sign-in, logs, and backups
+- **Limited history** — sightings are kept for 90 days and actions for one year.
+  Older ones are deleted once a day; devices and policies stay
 - **Backups** — export a consistent SQLite snapshot, or import one to move to
   another machine
 - **Supervised tasks** — background tasks (UniFi listener, MQTT bridge,
@@ -97,8 +99,10 @@ docker compose up -d
 
 For Home Assistant, see [`addon/README.md`](addon/README.md).
 
-The container starts as root only to take over `/data` from earlier versions, then runs as the
-`netwatch` user (10001). These optional environment variables apply at start:
+The container starts as root only to take over its files in `/data` from earlier versions, then runs
+as the `netwatch` user (10001). It takes over the folder itself, its database, its key and its
+`backups` folder, by name. Anything else you keep there stays as it is. When something cannot be
+taken over, the log says what, and Netwatch keeps running as root. These optional environment variables apply at start:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -110,8 +114,9 @@ The container starts as root only to take over `/data` from earlier versions, th
 Because it no longer runs as root, a `NETWATCH_HTTP_PORT` below 1024 may be refused on some hosts.
 Keep 8099 inside the container and map the port you want, for example `"80:8099"`.
 
-With `cap_drop: ALL` a new install works as it is, and Netwatch keeps running as root without any
-privileges. Once the data belongs to 10001, also set `user: "10001:10001"`.
+With `cap_drop: ALL`, also set `user: "10001:10001"`. A new volume then works as it is, and a folder
+of your own has to belong to 10001. Without that `user`, Netwatch keeps running as root without any
+privileges, which works only while the data belongs to root.
 
 ## First run
 
@@ -122,7 +127,11 @@ privileges. Once the data belongs to 10001, also set `user: "10001:10001"`.
 5. When the list looks right, turn on **Settings → Protection → Enforcement**.
 
 Behind an HTTPS proxy, set the address people use in **Admin → Sign-in → Sessions**, and turn on
-the HTTPS option there. Single sign-on providers are on the same page. People connect their own
+the HTTPS option there. Also add the proxy's own address under **Trusted proxies**, such as
+`172.18.0.2` or `172.18.0.0/16`. With several proxies in a row, add each of them. Only these, and a
+proxy on the same machine, are believed when they say in `X-Forwarded-For` who is signing in.
+Everything works without it, but then everyone behind the proxy shares one limit for wrong
+passwords, and the log names the address to add (`auth.proxy.not_trusted`). Single sign-on providers are on the same page. People connect their own
 account in **Settings → Account**; a matching name or email never connects one by itself.
 
 When someone uses single sign-on for the first time and their username already exists, Netwatch asks
@@ -134,6 +143,15 @@ An administrator can disconnect someone's single sign-on in **Admin → Users**.
 everywhere, and they sign in with their password until they connect again. The account needs a
 password first. Giving a provider a new address disconnects everyone who uses it, so first set a
 password for people who have none.
+
+People sign in again after at most 7 days, or after 12 hours without use. You can make both
+shorter, not longer. Settings from earlier versions that allowed more come down to these limits at
+the upgrade. Cookies never work inside a page of another site. An embedded Home Assistant panel on
+the same address, whatever its port, is not another site.
+
+Some old browsers send only `Origin` on plain HTTP, and a proxy can make that differ for honest
+people. Netwatch then logs `auth.origin.mismatch` and goes on, because refusing would lock them out
+of signing in. Everything after signing in also needs a token that other sites cannot read.
 
 To add someone, use **Admin → Users → Add user**, or **Invite** for a link that works once and
 expires after 7 days. It also stops working when the person who made it is no longer an
@@ -246,6 +264,10 @@ netwatch/cmd/flag       {"mac": "..."}
 passwords for UniFi, MQTT, and other services in readable form, so that it works on another
 machine. Keep it private.
 
+An import waits until everything is saved, then keeps the database it replaces as
+`/data/netwatch.db.pre-restore-<time>`. Every import keeps its own copy until you delete it in
+**Admin → Backups**.
+
 To upgrade, pull the new image and start it again:
 
 ```bash
@@ -253,8 +275,10 @@ docker compose pull && docker compose up -d
 ```
 
 An upgrade needs free space for a copy of the database and 17 MB more. Without it, Netwatch
-changes nothing and says how much to free. When an upgrade changes the database, it first saves a
-copy in `/data/backups` and keeps the last three. **These copies stay readable.** One made before
+changes nothing and says how much to free. When an upgrade changes the database, it first saves and
+checks a copy in `/data/backups`. Without a good copy the upgrade does not begin. An upgrade that
+keeps failing keeps its first copy and its latest one, and one that works keeps the last three.
+**These copies stay readable.** One made before
 passwords were encrypted holds the passwords for UniFi, MQTT, and other services, and sign-ins
 that may still work, as plain text. Once the new version works, delete them in **Admin →
 Backups**. To go back to an older version, stop Netwatch, replace `/data/netwatch.db` with that

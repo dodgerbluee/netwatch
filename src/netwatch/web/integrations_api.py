@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from netwatch import health
-from netwatch.auth.guard import require_admin
+from netwatch.auth.guard import current_user, require_admin
 from netwatch.config import MQTTConfig, OPNsenseConfig, Settings, UniFiConfig
 from netwatch.logging import get_logger
 from netwatch.opnsense.client import OPNsenseClient
@@ -204,9 +204,13 @@ def build_router(settings: Settings) -> APIRouter:
             raise HTTPException(400, "Check the values and try again.") from exc
 
     @router.put("/protection")
-    async def protection(body: Protection) -> dict[str, bool]:
+    async def protection(body: Protection, request: Request) -> dict[str, bool]:
         await save_general(settings, enforcement_enabled=body.enforcement_enabled)
-        log.info("settings.enforcement", enabled=body.enforcement_enabled)
+        log.info(
+            "settings.enforcement",
+            enabled=body.enforcement_enabled,
+            by=current_user(request).id,
+        )
         return {"ok": True}
 
     @router.get("/integrations")
@@ -221,6 +225,7 @@ def build_router(settings: Settings) -> APIRouter:
     async def save(name: str, request: Request) -> dict[str, bool]:
         config = await parse(name, request)
         await settings.save_section(name, config.to_dict())
+        log.info("settings.integration.saved", integration=name, by=current_user(request).id)
         await restart(request, name)
         return {"ok": True}
 
@@ -244,18 +249,21 @@ def build_router(settings: Settings) -> APIRouter:
         if name not in SERVICES:
             raise HTTPException(404, "There is no such integration.")
         await settings.save_section(name, type(getattr(settings, name))().to_dict())
+        log.info("settings.integration.removed", integration=name, by=current_user(request).id)
         await restart(request, name)
         return {"ok": True}
 
     @router.post("/api-key")
-    async def new_key() -> dict[str, str]:
+    async def new_key(request: Request) -> dict[str, str]:
         key = secrets.token_urlsafe(32)
         await save_general(settings, api_key=key)
+        log.info("settings.debug_key.created", by=current_user(request).id)
         return {"key": key}
 
     @router.delete("/api-key")
-    async def revoke_key() -> dict[str, bool]:
+    async def revoke_key(request: Request) -> dict[str, bool]:
         await save_general(settings, api_key="")
+        log.info("settings.debug_key.revoked", by=current_user(request).id)
         return {"ok": True}
 
     return router

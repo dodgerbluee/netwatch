@@ -33,6 +33,14 @@ log = get_logger(__name__)
 
 _engine: AsyncEngine | None = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
+_open_sessions = 0
+# While an import replaces the file: who does it, and what everyone else waits for.
+_replacing: tuple[asyncio.Task[Any] | None, asyncio.Event] | None = None
+SECONDS_TO_FINISH = 30.0
+
+
+class DatabaseBusyError(RuntimeError):
+    """Something still uses the database, so its file cannot be replaced now."""
 
 
 async def init_db(settings: Settings) -> None:
@@ -78,6 +86,8 @@ async def init_db(settings: Settings) -> None:
         else:
             await conn.run_sync(_add_missing_columns)
             await conn.run_sync(migrate.upgrade, version)
+    if version is not None and version < migrate.LATEST:
+        await asyncio.to_thread(migrate.tidy_copies, db_path)
 
     _session_factory = async_sessionmaker(_engine, expire_on_commit=False)
 
@@ -97,6 +107,7 @@ async def init_db(settings: Settings) -> None:
 
     # Load DB-backed config into the settings object.
     await settings.load_from_db()
+    await _shorten_sessions(settings)
 
     from netwatch.auth.oidc import registry as oidc_registry
 
@@ -105,6 +116,36 @@ async def init_db(settings: Settings) -> None:
     from netwatch.auth.access import report_locked_out
 
     await report_locked_out()
+
+
+async def _shorten_sessions(settings: Settings) -> None:
+    """Earlier versions allowed longer sessions. The saved limits and the sessions that are
+    open now come down to what is allowed.
+    """
+    from sqlalchemy import text
+
+    from netwatch.config import MAX_SESSION_DAYS
+    from netwatch.db.config_store import get_config
+
+    saved = await get_config("auth")
+    allowed = settings.auth.to_dict()
+    limits = ("session_lifetime_days", "session_idle_hours", "cookie_samesite")
+    if saved and any(saved.get(key) != allowed[key] for key in limits):
+        await settings.save_section("auth", allowed)
+        log.info(
+            "auth.sessions.limited",
+            days=allowed["session_lifetime_days"],
+            idle_hours=allowed["session_idle_hours"],
+            help="Longer sessions are no longer allowed, so some people sign in again.",
+        )
+    async with session_scope() as session:
+        await session.execute(
+            text(
+                "UPDATE sessions SET expires_at = datetime(created_at, :longest) "
+                "WHERE expires_at > datetime(created_at, :longest, '+1 minute')"
+            ),
+            {"longest": f"+{MAX_SESSION_DAYS} days"},
+        )
 
 
 async def _encrypt_plain_secrets(settings: Settings) -> None:
@@ -143,7 +184,9 @@ async def _encrypt_plain_secrets(settings: Settings) -> None:
 
 
 def _add_missing_columns(conn: Connection) -> None:
-    """Best-effort schema migration for new columns on existing tables."""
+    """Columns that are older than the numbered steps. One that fails stops the upgrade,
+    and the transaction puts everything back.
+    """
     from sqlalchemy import text
 
     from netwatch.mac import normalize_mac
@@ -173,23 +216,17 @@ def _add_missing_columns(conn: Connection) -> None:
     """)
     )
 
-    try:
-        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(devices)")).fetchall()}
-        if "connection_type" not in cols:
-            conn.execute(
-                text("ALTER TABLE devices ADD COLUMN connection_type VARCHAR(16) DEFAULT 'unknown'")
-            )
-            log.info("db.migrate.added_column", table="devices", column="connection_type")
-        _canonicalize_mac_rows(conn, normalize_mac)
+    if "connection_type" not in columns:
+        conn.execute(
+            text("ALTER TABLE devices ADD COLUMN connection_type VARCHAR(16) DEFAULT 'unknown'")
+        )
+        log.info("db.migrate.added_column", table="devices", column="connection_type")
+    _canonicalize_mac_rows(conn, normalize_mac)
 
-        policy_cols = {
-            row[1] for row in conn.execute(text("PRAGMA table_info(policies)")).fetchall()
-        }
-        if "block_wrong_ssid" not in policy_cols:
-            conn.execute(text("ALTER TABLE policies ADD COLUMN block_wrong_ssid BOOLEAN DEFAULT 0"))
-            log.info("db.migrate.added_column", table="policies", column="block_wrong_ssid")
-    except Exception as exc:
-        log.warning("db.migrate.failed", error=repr(exc))
+    policy_cols = {row[1] for row in conn.execute(text("PRAGMA table_info(policies)"))}
+    if "block_wrong_ssid" not in policy_cols:
+        conn.execute(text("ALTER TABLE policies ADD COLUMN block_wrong_ssid BOOLEAN DEFAULT 0"))
+        log.info("db.migrate.added_column", table="policies", column="block_wrong_ssid")
 
 
 def _canonicalize_mac_rows(conn: Connection, normalize_mac: Callable[[str], str]) -> None:
@@ -264,12 +301,52 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
 
 
 @asynccontextmanager
+async def only_user() -> AsyncIterator[None]:
+    """Holds back every new session, waits for the open ones, and empties the WAL into the
+    database file. Until this ends only the caller can use the database.
+    """
+    global _replacing
+    if _replacing is not None:
+        raise DatabaseBusyError("Another import is running.")
+    done = asyncio.Event()
+    _replacing = (asyncio.current_task(), done)
+    try:
+        await _finish_writing()
+        yield
+    finally:
+        _replacing = None
+        done.set()
+
+
+async def _finish_writing() -> None:
+    engine = get_engine()
+    deadline = asyncio.get_running_loop().time() + SECONDS_TO_FINISH
+    # The pool also knows about connections that were taken without a session.
+    while _open_sessions or engine.pool.checkedout():  # type: ignore[attr-defined]
+        if asyncio.get_running_loop().time() > deadline:
+            raise DatabaseBusyError("Netwatch is still saving something.")
+        await asyncio.sleep(0.02)
+    async with engine.connect() as conn:
+        result = await conn.exec_driver_sql("PRAGMA wal_checkpoint(TRUNCATE)")
+        busy = result.scalar_one()
+    if busy:
+        raise DatabaseBusyError("Another program is using the database.")
+
+
+@asynccontextmanager
 async def session_scope() -> AsyncIterator[AsyncSession]:
+    global _open_sessions
+    while _replacing is not None and _replacing[0] is not asyncio.current_task():
+        await _replacing[1].wait()
     factory = get_session_factory()
-    async with factory() as session:
-        try:
-            yield session
-            await session.commit()
-        except Exception:
-            await session.rollback()
-            raise
+    _open_sessions += 1
+    try:
+        async with factory() as session:
+            try:
+                yield session
+                await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+    finally:
+        _open_sessions -= 1

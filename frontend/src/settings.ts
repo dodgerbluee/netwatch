@@ -194,9 +194,11 @@ export async function copy(value: string): Promise<void> {
       @case ('appearance') {
         <section class="panel section" aria-labelledby="appearance"><h2 id="appearance">Appearance</h2>
           <nw-row heading="Theme" detail="Saved in this browser.">
-            <select class="nw-select" aria-label="Theme" (change)="setTheme($any($event.target).value)">
-              @for (item of themes; track item[0]) { <option [value]="item[0]" [selected]="theme() === item[0]">{{ item[1] }}</option> }
-            </select>
+            <div class="segments" role="radiogroup" aria-label="Theme">
+              @for (item of themes; track item[0]) {
+                <label><input type="radio" name="theme" [value]="item[0]" [checked]="theme() === item[0]" (change)="setTheme(item[0])">{{ item[1] }}</label>
+              }
+            </div>
           </nw-row>
         </section>
       }
@@ -204,6 +206,7 @@ export async function copy(value: string): Promise<void> {
         <section class="panel section" aria-labelledby="account"><h2 id="account">Account</h2>
           <nw-row heading="Profile" [detail]="[user().display_name, user().username, user().email].filter(isText).join(' · ')">
             <nw-avatar [name]="user().display_name || user().username" [url]="user().avatar" />
+            <button type="button" (click)="open.set('picture')">Change picture</button>
             <button type="button" aria-label="Edit profile" (click)="open.set('profile')">Edit</button></nw-row>
           <nw-row heading="Password" [detail]="user().has_password ? user().is_admin ? 'Changing it signs out your other devices and cancels your unused invites.' : 'Changing it signs out your other devices.' : advice()">
             @if (user().has_password) { <button type="button" aria-label="Change password" (click)="open.set('password')">Change</button> }</nw-row>
@@ -217,7 +220,7 @@ export async function copy(value: string): Promise<void> {
               } }
             </nw-row>
           }
-          <nw-row heading="This device" [detail]="'Signed in until ' + (session().signed_in_until | date:'medium') + (session().idle_hours ? ', or ' + session().idle_hours + ' hours without use.' : '.')">
+          <nw-row heading="This device" [detail]="'Signed in until ' + (session().signed_in_until | date:'medium') + ', or ' + session().idle_hours + ' hours without use.'">
             <button type="button" (click)="signOut()">Sign out</button></nw-row>
         </section>
       }
@@ -245,11 +248,15 @@ export async function copy(value: string): Promise<void> {
             <input type="hidden" name="username" [value]="user().username">
             <input type="hidden" name="email" [value]="user().email">
           }
-          <nw-avatar-field [name]="user().display_name || user().username" [current]="user().avatar" />
           @if (user().has_password) {
             <label>Current password<input type="password" name="current_password" autocomplete="current-password" aria-describedby="current-hint"></label>
             <small id="current-hint">Needed only to change your username or email.</small>
           } @else { <small>{{ advice() }}</small> }
+        </nw-modal>
+      }
+      @case ('picture') {
+        <nw-modal heading="Change picture" [run]="savePicture" (done)="saved()" (dismiss)="open.set('')">
+          <nw-avatar-field [name]="user().display_name || user().username" [current]="user().avatar" />
         </nw-modal>
       }
       @case ('password') {
@@ -291,7 +298,7 @@ export class Settings {
   readonly connecting = signal<{ name: string; display_name: string } | null>(null);
   readonly theme = theme;
   readonly setTheme = (value: Theme) => setTheme(value);
-  readonly themes = [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']];
+  readonly themes: [Theme, string][] = [['light', 'Light'], ['dark', 'Dark'], ['system', 'System']];
   readonly isText = Boolean;
   readonly tabs = computed(() => [
     { id: 'protection', label: 'Protection', admin: true },
@@ -323,15 +330,12 @@ export class Settings {
   readonly toggleEnforcement = () =>
     this.api.send('PUT', '/api/ui/protection', { enforcement_enabled: !this.session().enforcement });
   private readonly picture = viewChild(AvatarField);
-  readonly saveProfile = async (data: FormData) => {
+  readonly saveProfile = (data: FormData) => this.api.send('PUT', '/api/ui/account/profile', values(data));
+  readonly savePicture = async (data: FormData) => {
     const picture = await this.picture()!.cropped();
     if (!picture && (data.get('picture') as File).size) throw new Error('This browser cannot open that picture. Choose a JPEG or PNG.');
-    const remove = data.has('remove_picture');
-    data.delete('picture');
-    data.delete('remove_picture');
-    await this.api.send('PUT', '/api/ui/account/profile', values(data));
     if (picture) await this.api.send('PUT', '/api/ui/account/avatar', picture);
-    else if (remove) await this.api.send('DELETE', '/api/ui/account/avatar');
+    else if (data.has('remove_picture')) await this.api.send('DELETE', '/api/ui/account/avatar');
   };
   readonly savePassword = async (data: FormData) => {
     if (data.get('new_password') !== data.get('again')) throw new Error('The new passwords do not match.');

@@ -24,6 +24,8 @@ from netwatch.logging import get_logger
 log = get_logger(__name__)
 
 BACKUPS_KEPT = 3
+# Names the first copy made for an upgrade that has not worked yet.
+FIRST_COPY = "netwatch-schema.first"
 # This app_config row exists until the file has been rewritten without old plain text.
 SCRUB = "scrub_pending"
 # Room for the upgrade itself, beside the copy.
@@ -106,26 +108,88 @@ def stored_version(path: Path) -> int | None:
 
 
 def back_up(path: Path, version: int) -> Path:
-    """Copy the database aside before changing it. VACUUM INTO includes the WAL."""
+    """Copy the database aside before changing it. VACUUM INTO includes the WAL.
+
+    The copy gets its real name only once it is complete and checked. Nothing older is
+    removed here, because the upgrade may still fail; see `tidy_copies`.
+    """
     folder = path.parent / "backups"
     folder.mkdir(mode=0o700, exist_ok=True)
+    for partial, _ in _files(folder.glob("netwatch-schema*.partial")):
+        partial.unlink()  # Left when an earlier attempt was cut off.
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     copy = folder / f"netwatch-schema{version}-{stamp}.db"
+    partial = copy.with_name(copy.name + ".partial")
     _need_space(path)
-    conn = sqlite3.connect(path, timeout=30)
     try:
-        conn.execute("VACUUM INTO ?", (str(copy),))
-    except BaseException:
-        copy.unlink(missing_ok=True)  # Half a copy is no use and takes up the space.
+        conn = sqlite3.connect(path, timeout=30)
+        try:
+            conn.execute("VACUUM INTO ?", (str(partial),))
+        finally:
+            conn.close()
+        partial.chmod(0o600)
+        _check_copy(partial, version)
+        partial.replace(copy)
+    except BaseException as exc:
+        partial.unlink(missing_ok=True)  # Half a copy is no use and takes up the space.
+        log.error(
+            "db.backup.failed",
+            error=repr(exc),
+            effect="The upgrade did not begin and nothing was changed.",
+        )
         raise
+    _keep_first_and(copy, version)
+    log.info("db.backup.before_upgrade", path=str(copy))
+    return copy
+
+
+def _check_copy(copy: Path, version: int) -> None:
+    conn = sqlite3.connect(copy)
+    try:
+        found = str(conn.execute("PRAGMA integrity_check(1)").fetchone()[0])
+        if found != "ok":
+            raise sqlite3.DatabaseError(f"The copy is damaged: {found}")
+        if conn.execute("PRAGMA user_version").fetchone()[0] != version:
+            raise sqlite3.DatabaseError("The copy is not of this database.")
     finally:
         conn.close()
-    copy.chmod(0o600)
+    handle = os.open(copy, os.O_RDONLY)
+    try:
+        os.fsync(handle)
+    finally:
+        os.close(handle)
+
+
+def _keep_first_and(latest: Path, version: int) -> None:
+    """An upgrade that keeps failing keeps its first copy and its latest one. More would
+    fill the disk, as a container that cannot start is started again and again.
+    """
+    folder = latest.parent
+    note = folder / FIRST_COPY
+    first = note.read_text().strip() if note.is_file() else ""
+    if not first.startswith(f"netwatch-schema{version}-") or not (folder / first).is_file():
+        note.write_text(latest.name)
+        return
+    for old, _ in _files(folder.glob(f"netwatch-schema{version}-*.db")):
+        if first < old.name < latest.name:
+            old.unlink()
+
+
+def forget_rejected(path: Path, older: set[Path]) -> None:
+    """Remove the copies of an uploaded database that could not be used after all."""
+    (path.parent / "backups" / FIRST_COPY).unlink(missing_ok=True)
+    for copy, _ in stored_copies(path):
+        if copy.parent.name == "backups" and copy not in older:
+            copy.unlink()
+
+
+def tidy_copies(path: Path) -> None:
+    """After an upgrade that worked, keep only the newest copies."""
+    folder = path.parent / "backups"
+    (folder / FIRST_COPY).unlink(missing_ok=True)
     ours = [old for old, _ in _files(folder.glob("netwatch-schema*.db"))]
     for old in sorted(ours, key=lambda p: p.name[-26:])[:-BACKUPS_KEPT]:
         old.unlink()
-    log.info("db.backup.before_upgrade", path=str(copy))
-    return copy
 
 
 def _need_space(path: Path) -> None:
@@ -156,12 +220,16 @@ def _files(paths: Iterable[Path]) -> list[tuple[Path, os.stat_result]]:
 
 
 def stored_copies(path: Path) -> list[tuple[Path, os.stat_result]]:
-    """What `back_up` made, and the database an import replaced. Newest first.
+    """What `back_up` made, and the databases that imports replaced. Newest first.
 
     They stay as they were: passwords and sign-ins may be readable in them.
     """
-    replaced = path.with_suffix(path.suffix + ".pre-restore")
-    found = _files([*(path.parent / "backups").glob("netwatch-schema*.db"), replaced])
+    replaced = path.parent.glob(path.name + ".pre-restore*")
+    found = [
+        (copy, status)
+        for copy, status in _files([*(path.parent / "backups").glob("netwatch-schema*"), *replaced])
+        if not copy.name.endswith(("-wal", "-shm", ".partial", FIRST_COPY))
+    ]
     return sorted(found, key=lambda item: item[1].st_mtime, reverse=True)
 
 

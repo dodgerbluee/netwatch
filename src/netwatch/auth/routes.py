@@ -346,6 +346,7 @@ def build_router(*, settings: Settings, templates: Jinja2Templates) -> APIRouter
         if token:
             async with session_scope() as session:
                 await revoke_session(session, token)
+            log.info("auth.sign_out")
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(settings.auth.cookie_name, path="/")
         return response

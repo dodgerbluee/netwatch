@@ -1,6 +1,7 @@
 import { Component, Injector, OnDestroy, afterNextRender, computed, inject, input, signal, viewChild } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { Api, messageOf } from './api';
+import { Icon } from './icon';
 import { copy, currentTab, values } from './settings';
 import { Avatar } from './shell';
 import { Confirm, Modal, Row, Toasts } from './ui';
@@ -42,6 +43,7 @@ interface SignIn {
     cookie_secure: boolean;
     cookie_samesite: string;
     external_url: string;
+    trusted_proxies: string;
   };
   callback_url: string;
   providers: Provider[];
@@ -97,12 +99,12 @@ const typed = (event: Event) => new FormData((event.target as HTMLInputElement).
       <div class="section-heading"><h2 id="users">Users</h2><div class="inline"><button type="button" (click)="proof.set(''); inviting.set('new')">Invite</button><button type="button" class="primary" (click)="proof.set(''); adding.set(true)">Add user</button></div></div>
       @if (people.error()) { <p class="message bad" role="alert">{{ people.error() }}</p><button type="button" (click)="people.load()">Retry</button> }
       @for (person of people.value(); track person.id) {
-        <button type="button" class="user-row" [attr.aria-label]="'Edit ' + nameOf(person)" (click)="proof.set(''); editing.set(person)">
+        <button type="button" class="user-row" (click)="proof.set(''); editing.set(person)">
           <nw-avatar [name]="nameOf(person)" [url]="person.avatar" />
-          <span><strong>{{ nameOf(person) }}</strong>
+          <span><strong><span class="sr-only">Edit </span>{{ nameOf(person) }}</strong>
             <small>{{ person.username }} · {{ person.last_login_at ? 'Last signed in ' + (person.last_login_at | date:'mediumDate') : 'Never signed in' }}</small></span>
           <span class="badges">
-            @if (person.is_admin) { <span class="badge good">Admin</span> }
+            @if (person.is_admin) { <span class="badge good">Instance admin</span> }
             @if (person.sso) { <span class="badge">SSO</span> }
             @if (!person.can_sign_in) { <span class="badge bad">Cannot sign in</span> }
             @if (person.is_disabled) { <span class="badge bad">Disabled</span> }
@@ -114,7 +116,7 @@ const typed = (event: Event) => new FormData((event.target as HTMLInputElement).
     @if (invites.value()?.length) {
       <section class="panel section" aria-labelledby="invites"><h2 id="invites">Open invites</h2>
         @for (invite of invites.value(); track invite.id) {
-          <nw-row [heading]="invite.note || 'Invite'" [badge]="invite.is_admin ? 'Admin' : ''" [detail]="'Made by ' + invite.created_by + '. Works once, until ' + (invite.expires_at | date:'medium')">
+          <nw-row [heading]="invite.note || 'Invite'" [badge]="invite.is_admin ? 'Instance admin' : ''" [detail]="'Made by ' + invite.created_by + '. Works once, until ' + (invite.expires_at | date:'medium')">
             <button type="button" class="quiet destructive" [attr.aria-label]="'Cancel invite ' + invite.note" (click)="cancelling.set(invite)">Cancel invite</button></nw-row>
         }
       </section>
@@ -245,12 +247,13 @@ export class UsersTab {
 /** Where the provider sends people back to, shown whole with a button to copy it. */
 @Component({
   selector: 'nw-callback-address',
+  imports: [Icon],
   host: { class: 'field callback' },
   template: `
     <strong>Callback address</strong>
     <code>{{ address() }}</code>
     <button type="button" class="primary" aria-label="Copy callback address" (click)="copy()">
-      <span [class]="'icon ' + (result() === 'copied' ? 'check' : 'copy')" aria-hidden="true"></span>{{ result() === 'copied' ? 'Copied' : 'Copy' }}</button>
+      <nw-icon [name]="result() === 'copied' ? 'check' : 'copy'" />{{ result() === 'copied' ? 'Copied' : 'Copy' }}</button>
     <small role="status" [class]="result() === 'failed' ? 'bad' : 'sr-only'">{{
       result() === 'copied' ? 'Callback address copied' : result() === 'failed' ? 'Could not copy. Select the address and copy it yourself.' : '' }}</small>`,
 })
@@ -281,7 +284,8 @@ export class CallbackAddress implements OnDestroy {
     @if (data.value(); as data) {
       <section class="panel section" aria-labelledby="ways"><h2 id="ways">Ways to sign in</h2>
         <nw-row heading="Password" badge="On" tone="good" detail="Always available, so nobody is locked out when single sign-on is down." />
-        <nw-row heading="Sessions" [detail]="'End after ' + data.sessions.session_lifetime_days + ' days' + (data.sessions.session_idle_hours ? ', or ' + data.sessions.session_idle_hours + ' hours without use.' : '.')">
+        <nw-row heading="Who can create accounts" [detail]="creators()" />
+        <nw-row heading="Sessions" [detail]="'End after ' + data.sessions.session_lifetime_days + ' days, or ' + data.sessions.session_idle_hours + ' hours without use.'">
           <button type="button" aria-label="Edit sessions" (click)="sessions.set(true)">Edit</button></nw-row>
       </section>
       <section class="panel section" aria-labelledby="sso">
@@ -298,11 +302,14 @@ export class CallbackAddress implements OnDestroy {
       </section>
       @if (sessions()) {
         <nw-modal heading="Edit sessions" [run]="saveSessions" (done)="saved()" (dismiss)="close()">
-          <label>Days before signing in again<input type="number" name="session_lifetime_days" [value]="data.sessions.session_lifetime_days" required min="1" max="365"></label>
-          <label>Hours without use before signing out<input type="number" name="session_idle_hours" [value]="data.sessions.session_idle_hours" required min="0" max="8760" aria-describedby="idle-hint"></label>
-          <small id="idle-hint">0 turns this off.</small>
+          <label>Days before signing in again<input type="number" name="session_lifetime_days" [value]="data.sessions.session_lifetime_days" required min="1" max="7" aria-describedby="days-hint"></label>
+          <small id="days-hint">At most 7.</small>
+          <label>Hours without use before signing out<input type="number" name="session_idle_hours" [value]="data.sessions.session_idle_hours" required min="1" max="12" aria-describedby="idle-hint"></label>
+          <small id="idle-hint">At most 12.</small>
           <label>Address people use<input type="url" name="external_url" [value]="data.sessions.external_url" placeholder="https://netwatch.example.com" aria-describedby="address-hint"></label>
           <small id="address-hint">Used for the callback address. Empty means the address in the browser.</small>
+          <label>Trusted proxies<input name="trusted_proxies" [value]="data.sessions.trusted_proxies" maxlength="512" autocomplete="off" autocapitalize="none" placeholder="172.18.0.2" aria-describedby="proxies-hint"></label>
+          <small id="proxies-hint">Addresses of your own reverse proxies, separated by commas. Netwatch believes them about who is signing in. Empty if you have none.</small>
           <label class="check"><input type="checkbox" name="cookie_secure" [checked]="data.sessions.cookie_secure">Only stay signed in over HTTPS</label>
           <label>Cookies from other sites<select class="nw-select" name="cookie_samesite">
             @for (item of sameSite; track item[0]) { <option [value]="item[0]" [selected]="data.sessions.cookie_samesite === item[0]">{{ item[1] }}</option> }
@@ -366,9 +373,14 @@ export class SignInTab {
   readonly removing = signal<Provider | null>(null);
   readonly testing = signal<number | null>(null);
   readonly unreadable = "The saved one can't be read any more. Enter it again.";
+  /** Providers that are on and give new people an account are set up below, one by one. */
+  readonly creators = computed(() => {
+    const open = (this.data.value()?.providers ?? []).filter(provider => provider.enabled && provider.auto_register).map(provider => provider.display_name);
+    return 'Administrators, and people with an invite.' + (open.length ? ` Also anyone who can sign in with ${open.join(' or ')}.` : '');
+  });
   readonly about = (provider: Provider) => provider.needs_secret ? "Its client secret can't be read any more. Press Edit and enter it again."
     : provider.auto_register ? 'New people get an account the first time they sign in' : 'New people need an account first';
-  readonly sameSite = [['lax', 'Only when following a link (usual)'], ['strict', 'Never'], ['none', 'Always (needs HTTPS)']];
+  readonly sameSite = [['lax', 'Only when following a link (usual)'], ['strict', 'Never']];
 
   close(): void {
     this.sessions.set(false);
@@ -419,7 +431,6 @@ export class SignInTab {
     if (secure && !this.data.value()!.sessions.cookie_secure && !isSecureContext) {
       throw new Error('This page is not on HTTPS, so that would sign you out for good. Open Netwatch at its HTTPS address first.');
     }
-    if (!secure && data.get('cookie_samesite') === 'none') throw new Error('Allowing other sites needs the HTTPS option too.');
     return this.api.send('PUT', '/api/ui/admin/sign-in', values(data, ['session_lifetime_days', 'session_idle_hours'], ['cookie_secure']));
   };
   readonly save = (data: FormData) => this.api.send(this.editing() ? 'PUT' : 'POST',
@@ -470,18 +481,23 @@ export class SignInTab {
           <li><time [attr.datetime]="line.time">{{ line.time | date:'MMM d, HH:mm:ss' }}</time>
             <span class="badge" [class.bad]="line.level === 'error' || line.level === 'critical'" [class.flagged]="line.level === 'warning'">{{ line.level }}</span>
             <code>{{ line.message }}@if (line.detail) { <small>{{ line.detail }}</small> }</code></li>
-        } @empty { <li class="muted">{{ lines.value() ? 'Nothing here since Netwatch started.' : 'Loading…' }}</li> }
+        } @empty { <li class="muted">{{ lines.value() ? nothing[level()] : 'Loading…' }}</li> }
       </ol>
     </section>`,
 })
 export class LogsTab implements OnDestroy {
   private readonly api = inject(Api);
-  private readonly level = signal('debug');
+  readonly level = signal<'debug' | 'warning' | 'error'>('debug');
+  readonly nothing = {
+    debug: 'Nothing since Netwatch started.',
+    warning: 'No warnings or errors since Netwatch started.',
+    error: 'No errors since Netwatch started.',
+  };
   readonly paused = signal(false);
   readonly lines = new Loader(() => this.api.request<LogLine[]>('/api/ui/admin/logs?level=' + this.level()));
-  private readonly timer = setInterval(() => { if (!this.paused() && !document.hidden) void this.lines.load(); }, 3000);
+  private readonly timer = setInterval(() => { if (!this.paused() && !document.hidden) void this.lines.load(); }, 2000);
 
-  show(level: string): void {
+  show(level: 'debug' | 'warning' | 'error'): void {
     this.level.set(level);
     void this.lines.load();
   }

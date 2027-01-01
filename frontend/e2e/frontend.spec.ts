@@ -215,8 +215,11 @@ test('the account menu works by keyboard and carries the theme to every page', a
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(desktopNav.getByRole('link', { name: 'Settings' })).toHaveCount(0);
   await page.goto('/settings/appearance');
-  await expect(page.getByRole('combobox', { name: 'Theme' })).toHaveValue('dark');
-  await expect(page.getByRole('combobox', { name: 'Theme' })).toHaveClass(/nw-select/);
+  const themes = page.getByRole('radiogroup', { name: 'Theme' });
+  await expect(themes.getByRole('radio', { name: 'Dark' })).toBeChecked();
+  await themes.getByRole('radio', { name: 'Dark' }).press('ArrowLeft');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await themes.getByRole('radio', { name: 'Dark' }).check();
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/static/favicon.svg');
   await expect(page.locator('.brand img')).toHaveAttribute('src', '/static/favicon.svg');
   await page.screenshot({ path: testInfo.outputPath('settings-navy.png') });
@@ -302,4 +305,31 @@ test('verify reports what UniFi says is blocked', async ({ page }) => {
   await login(page);
   await page.getByRole('button', { name: 'Verify with UniFi' }).click();
   await expect(page.getByText(/UniFi reports \d+ blocked devices?\./)).toBeVisible();
+});
+
+test('older activity loads a page at a time, and the server filters events', async ({ page }) => {
+  await login(page, '/history');
+  const rows = page.locator('.activity-row');
+  await expect(rows).toHaveCount(200);
+  await page.getByRole('button', { name: 'Show older' }).click();
+  // The other tests add some of their own.
+  await expect.poll(() => rows.count()).toBeGreaterThan(211);
+  await expect(page.getByRole('button', { name: 'Show older' })).toHaveCount(0);
+  await page.goto('/mqtt');
+  await expect(rows).toHaveCount(200);
+  await page.getByRole('button', { name: 'Show older' }).click();
+  await expect.poll(() => rows.count()).toBeGreaterThan(210);
+  await page.getByRole('searchbox').fill('guest tab');
+  await expect(rows.filter({ hasNotText: 'Guest tablet' })).toHaveCount(0);
+  await expect(rows.first()).toBeVisible();
+  await expect(page).toHaveURL(/q=guest\+tab/);
+  await page.getByRole('searchbox').fill('nothing like it');
+  await expect(page.getByText('No matching events')).toBeVisible();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(rows).toHaveCount(200);
+  await page.getByRole('combobox', { name: 'Event', exact: true }).selectOption('policy_violation');
+  await expect(rows.filter({ hasNotText: 'Policy violation' })).toHaveCount(0);
+  await expect(rows.first()).toBeVisible();
+  await page.goBack();
+  await expect(rows).toHaveCount(200);
 });

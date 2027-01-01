@@ -19,7 +19,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from netwatch.auth.passwords import BusyError, in_turn, verify_password, waste_time
 from netwatch.auth.sessions import get_active_session, token_hash
-from netwatch.config import AuthConfig, Settings
+from netwatch.config import AuthConfig, Settings, proxy_networks
 from netwatch.db.models import User
 from netwatch.db.session import session_scope
 from netwatch.logging import get_logger
@@ -45,18 +45,21 @@ SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 ATTEMPTS_PER_ADDRESS = 12
 ATTEMPTS_PER_ACCOUNT = 30
+# Everyone behind a proxy that nobody has said to trust.
+ATTEMPTS_PER_UNKNOWN_PROXY = 120
 MAX_USERNAME = 64
 # Sign-in forms are small. Anyone can send them, so nothing larger is read.
 MAX_PUBLIC_BODY = 16 * 1024
 DEVICE_COOKIE = "netwatch_device"
+DEVICE_DAYS = 90
 ASK_FOR_ONE = (
     "This account has no password, so Netwatch cannot check that it is you. Ask {} administrator "
     "to set one under Admin > Users. On the server, netwatch reset-password NAME does the same."
 )
 
 
-def idle_limit(auth: AuthConfig) -> timedelta | None:
-    return timedelta(hours=auth.session_idle_hours) if auth.session_idle_hours else None
+def idle_limit(auth: AuthConfig) -> timedelta:
+    return timedelta(hours=auth.session_idle_hours)
 
 
 def csrf_token(settings: Settings, session_token: str) -> str:
@@ -98,17 +101,20 @@ def install(app: FastAPI, settings: Settings) -> None:
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         path = request.url.path
+        # An invite's link is as good as the invite, so it stays out of the log.
+        shown = "/join/..." if path.startswith("/join/") else path
         unsafe = request.method not in SAFE_METHODS
         public = _is_public(path)
+        _notice_proxy(request)
 
         if unsafe and _cross_site(request, settings):
             if request.headers.get("sec-fetch-site"):
-                log.warning("auth.cross_site.refused", path=path)
+                log.warning("auth.cross_site.refused", path=shown)
                 return JSONResponse({"detail": "That came from another site."}, status_code=403)
             # Old browsers on plain HTTP send only Origin, and a proxy that rewrites Host
             # makes that differ for honest requests. Signed-in requests still need the
             # CSRF token below; for sign-in, refusing would lock those people out.
-            log.warning("auth.origin.mismatch", path=path, origin=request.headers.get("origin"))
+            log.warning("auth.origin.mismatch", path=shown, origin=request.headers.get("origin"))
         if public:
             return await call_next(request)
 
@@ -130,6 +136,7 @@ def install(app: FastAPI, settings: Settings) -> None:
                 csrf_token(settings, token).encode(),
             )
         ):
+            log.warning("auth.csrf.refused", path=path, by=found[1].id)
             return JSONResponse(
                 {"detail": "This page is out of date. Reload it and try again."}, status_code=403
             )
@@ -160,6 +167,12 @@ def current_user(request: Request) -> User:
 def require_admin(request: Request) -> User:
     user = current_user(request)
     if not user.is_admin:
+        log.warning(
+            "auth.admin_only.refused",
+            method=request.method,
+            path=request.url.path,
+            by=user.id,
+        )
         raise HTTPException(403, "Only an administrator can do that.")
     return user
 
@@ -225,14 +238,20 @@ def what_counts(request: Request, settings: Settings, username: str, user: User 
             (by_device, device, ATTEMPTS_PER_ADDRESS),
             (by_account, f"known {user.id}", ATTEMPTS_PER_ACCOUNT),
         ]
-    address = client_address(request)
+    address, claimed = _who(request)
     try:
-        near = "home" if ipaddress.ip_network(address).is_private else "internet"
+        near = "home" if ipaddress.ip_network(claimed or address).is_private else "internet"
     except ValueError:
         near = "internet"
+    counted: Counted = [(by_account, f"{near} {username}", ATTEMPTS_PER_ACCOUNT)]
+    if not claimed:
+        return [(by_address, address, ATTEMPTS_PER_ADDRESS), *counted]
+    # It may be a proxy, or someone who made the header up. Counting what it says keeps the
+    # people behind a proxy apart, and the total stops someone who keeps changing it.
     return [
-        (by_address, address, ATTEMPTS_PER_ADDRESS),
-        (by_account, f"{near} {username}", ATTEMPTS_PER_ACCOUNT),
+        (by_address, f"{claimed} through {address}", ATTEMPTS_PER_ADDRESS),
+        (by_address, f"everyone through {address}", ATTEMPTS_PER_UNKNOWN_PROXY),
+        *counted,
     ]
 
 
@@ -247,32 +266,36 @@ def forget_attempt(counted: Counted) -> None:
         limiter.give_back(key)
 
 
-def _device_mark(settings: Settings, device: str, user: User) -> str:
+def _device_mark(settings: Settings, device: str, expires: str, user: User) -> str:
     """Signs the id, which nobody chooses, never the name. JSON keeps the parts apart.
     A new password has a new hash, which ends every older mark, and disconnecting single
     sign-on ends the marks given while it was connected.
     """
     key = settings.auth.cookie_secret.encode()
-    parts = ["known device", device, user.id, user.password_hash]
+    parts = ["known device", device, expires, user.id, user.password_hash]
     signed = json.dumps([*parts, user.oidc_subject] if user.oidc_subject else parts)
     return hmac.new(key, signed.encode(), hashlib.sha256).hexdigest()
 
 
 def known_device(request: Request, settings: Settings, user: User) -> str:
     """The id of a browser that has signed in to this account, or an empty string."""
-    device, _, mark = request.cookies.get(DEVICE_COOKIE, "").partition(".")
-    ours = _device_mark(settings, device, user)
-    return device if hmac.compare_digest(mark.encode(), ours.encode()) else ""
+    device, _, rest = request.cookies.get(DEVICE_COOKIE, "").partition(".")
+    expires, _, mark = rest.partition(".")
+    ours = _device_mark(settings, device, expires, user)
+    if not hmac.compare_digest(mark.encode(), ours.encode()) or int(expires) <= time.time():
+        return ""
+    return device
 
 
 def remember_device(request: Request, response: Response, settings: Settings, user: User) -> None:
-    """Grants nothing by itself: the password is still needed."""
+    """Grants nothing by itself: the password is still needed. Each visit renews it."""
     device = known_device(request, settings, user) or secrets.token_urlsafe(16)
+    expires = str(int(time.time()) + DEVICE_DAYS * 86400)
     https = "https" in (request.url.scheme, request.headers.get("x-forwarded-proto", ""))
     response.set_cookie(
         DEVICE_COOKIE,
-        f"{device}.{_device_mark(settings, device, user)}",
-        max_age=400 * 86400,
+        f"{device}.{expires}.{_device_mark(settings, device, expires, user)}",
+        max_age=DEVICE_DAYS * 86400,
         httponly=True,
         secure=settings.auth.cookie_secure or https,
         samesite="lax",
@@ -280,27 +303,85 @@ def remember_device(request: Request, response: Response, settings: Settings, us
     )
 
 
-def client_address(request: Request) -> str:
-    """Who is asking. Behind a reverse proxy the peer is always the proxy, which adds
-    the real address to the right of X-Forwarded-For. Believed only from a private peer.
-    """
-    peer = request.client.host if request.client else ""
+Address = ipaddress.IPv4Address | ipaddress.IPv6Address
+
+
+def _address(value: str) -> Address | None:
     try:
-        address = ipaddress.ip_address(peer)
+        address = ipaddress.ip_address(value.strip())
     except ValueError:
-        return peer
-    if address.is_private or address.is_loopback:
-        for hop in reversed(request.headers.get("x-forwarded-for", "").split(",")):
-            try:
-                address = ipaddress.ip_address(hop.strip())
-            except ValueError:
-                break
-            if not address.is_private:
-                break
+        return None
+    return getattr(address, "ipv4_mapped", None) or address
+
+
+def _group(address: Address) -> str:
     if address.version == 6:
         # One household usually holds a whole /64.
         return str(ipaddress.ip_network(f"{address}/64", strict=False))
     return str(address)
+
+
+def _who(request: Request) -> tuple[str, str]:
+    """Who is asking, and who that one says it asks for when it is a proxy nobody has said
+    to trust, or an empty string.
+
+    Behind a reverse proxy the peer is always the proxy, which adds the address it saw to
+    the right of X-Forwarded-For. Anyone can send that header, so it is believed only from
+    the proxies named in Admin, and from this machine.
+    """
+    peer = request.client.host if request.client else ""
+    address = _address(peer)
+    if address is None:
+        return peer, ""
+    hops: list[Address] = []  # The nearest first.
+    for value in reversed(request.headers.get("x-forwarded-for", "").split(",")):
+        if (hop := _address(value)) is None:
+            break
+        hops.append(hop)
+    auth: AuthConfig = request.app.state.settings.auth
+    if _is_proxy(address, auth):
+        for hop in hops:
+            address = hop
+            if not _is_proxy(hop, auth):
+                break
+        return _group(address), ""
+    # The web server itself already reads the header of a proxy on this machine. The peer
+    # is then the address in the header.
+    if not hops or not address.is_private or address in hops:
+        return _group(address), ""
+    claimed = next((hop for hop in hops if not hop.is_private), hops[-1])
+    return _group(address), _group(claimed)
+
+
+def _is_proxy(address: Address, auth: AuthConfig) -> bool:
+    try:
+        return address.is_loopback or any(
+            address in network for network in proxy_networks(auth.trusted_proxies)
+        )
+    except ValueError:
+        return False
+
+
+def client_address(request: Request) -> str:
+    return _who(request)[0]
+
+
+_unknown_proxies: set[str] = set()
+
+
+def _notice_proxy(request: Request) -> None:
+    """Says once which address to add, so that people behind a proxy are told apart."""
+    if "x-forwarded-for" not in request.headers or len(_unknown_proxies) >= 20:
+        return
+    address, claimed = _who(request)
+    if claimed and address not in _unknown_proxies:
+        _unknown_proxies.add(address)
+        log.warning(
+            "auth.proxy.not_trusted",
+            address=address,
+            help=f"If {address} is your reverse proxy, add it in Admin, Sign-in, Sessions, under "
+            "Trusted proxies. Until then everyone behind it shares one limit for wrong passwords.",
+        )
 
 
 async def confirm_password(request: Request, password: str) -> None:
@@ -314,8 +395,10 @@ async def confirm_password(request: Request, password: str) -> None:
     session = token_hash(request.state.token)
     counted: Counted = [(by_device, f"signed in {session}", ATTEMPTS_PER_ADDRESS)]
     if not allow_attempt(counted):
+        log.warning("auth.confirm.limited", path=request.url.path, by=user.id)
         raise HTTPException(429, "Too many attempts. Wait a minute and try again.")
     if not await check_password(counted, password, user.password_hash):
+        log.warning("auth.confirm.failed", path=request.url.path, by=user.id)
         raise HTTPException(400, "Your current password is not right.")
     forget_attempt(counted)
 

@@ -5,8 +5,8 @@ even while the service is actively writing — checkpoints the WAL into a
 fresh DB file in one atomic operation. Safer than `cp netwatch.db` (which
 would skip WAL contents) and faster than stopping the service.
 
-Restore atomically swaps the active DB file and re-opens the engine so
-in-flight tasks pick up the new state without a container restart.
+Restore waits for everything that is being saved, swaps the active DB file
+and re-opens the engine, without a container restart.
 """
 
 from __future__ import annotations
@@ -16,12 +16,13 @@ import contextlib
 import json
 import shutil
 import sqlite3
+from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import text
 
 from netwatch.config import SECRET_FIELDS, Settings
-from netwatch.db.migrate import LATEST
+from netwatch.db.migrate import LATEST, forget_rejected, stored_copies
 from netwatch.logging import get_logger
 from netwatch.secretbox import SecretBox
 
@@ -102,22 +103,34 @@ def validate_sqlite_file(path: Path) -> None:
 async def restore_snapshot(settings: Settings, source: Path) -> None:
     """Replace the live DB with the contents of `source`.
 
-    The previous database is kept as `netwatch.db.pre-restore`, and comes back
-    if the uploaded one cannot be opened.
+    The previous database is kept as `netwatch.db.pre-restore-<time>`, and comes back
+    if the uploaded one cannot be opened. Earlier copies are left alone.
     """
 
+    from netwatch.db.session import DatabaseBusyError, only_user
+
+    validate_sqlite_file(source)
+    await asyncio.to_thread(_validate_schema, source)
+    try:
+        async with only_user():
+            await _replace(settings, source)
+    except DatabaseBusyError as exc:
+        raise ValueError(f"{exc} Nothing was replaced. Try again in a minute.") from exc
+
+
+async def _replace(settings: Settings, source: Path) -> None:
     from netwatch.config import MQTTConfig, OPNsenseConfig, UniFiConfig
     from netwatch.db.session import dispose_engine, init_db
 
-    validate_sqlite_file(source)
-    _validate_schema(source)
-
     live = settings.db_path
     log.info("db.restore.start", source=str(source), live=str(live))
-
-    # Close all SQLAlchemy connections + flush WAL on the live DB.
     await dispose_engine()
-    backup = _swap_in(source, live)
+    older = {copy for copy, _ in stored_copies(live)}
+    try:
+        backup = await asyncio.to_thread(_swap_in, source, live)
+    except BaseException:
+        await init_db(settings)
+        raise
 
     # Sections missing from the snapshot must not survive from the old database.
     settings.unifi = UniFiConfig()
@@ -130,9 +143,9 @@ async def restore_snapshot(settings: Settings, source: Path) -> None:
     except Exception as exc:
         log.error("db.restore.failed", error=repr(exc))
         await dispose_engine()
-        if backup is not None:
-            _drop_wal(live)
-            backup.replace(live)
+        _drop_wal(live)
+        backup.replace(live)
+        forget_rejected(live, older)
         await init_db(settings)
         raise ValueError("Netwatch could not open that database. Nothing was replaced.") from exc
     log.info("db.restore.done", live=str(live), backup=str(backup))
@@ -140,20 +153,30 @@ async def restore_snapshot(settings: Settings, source: Path) -> None:
 
 def _drop_wal(live: Path) -> None:
     for suffix in ("-wal", "-shm"):
-        live.with_suffix(live.suffix + suffix).unlink(missing_ok=True)
+        live.with_name(live.name + suffix).unlink(missing_ok=True)
 
 
-def _swap_in(source: Path, live: Path) -> Path | None:
-    backup = live.with_suffix(live.suffix + ".pre-restore") if live.exists() else None
-    if backup is not None:
-        live.replace(backup)
-    _drop_wal(live)
+def _swap_in(source: Path, live: Path) -> Path:
+    """Put `source` in place of `live`, and return where the old one went.
+
+    Nobody has the old file open, and its WAL is empty.
+    """
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
+    backup = live.with_name(f"{live.name}.pre-restore-{stamp}")
+    # First onto the same disk, which may be slow or fail. The two renames are quick.
+    arriving = live.with_name(live.name + ".importing")
     try:
-        # shutil.move handles cross-FS gracefully.
-        shutil.move(str(source), str(live))
-    except Exception:
-        if backup is not None:
+        shutil.copyfile(source, arriving)
+        arriving.chmod(0o600)
+        live.replace(backup)
+        try:
+            _drop_wal(live)
+            arriving.replace(live)
+        except BaseException:
             backup.replace(live)
+            raise
+    except BaseException:
+        arriving.unlink(missing_ok=True)
         raise
     return backup
 
@@ -169,8 +192,11 @@ def _validate_schema(path: Path) -> None:
         try:
             rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             version = conn.execute("PRAGMA user_version").fetchone()[0]
+            whole = conn.execute("PRAGMA quick_check(1)").fetchone()[0] == "ok"
         except sqlite3.DatabaseError as exc:
             raise ValueError("The file is damaged or is not a database.") from exc
+    if not whole:
+        raise ValueError("The file is damaged or is not a database.")
     tables = {r[0] for r in rows}
     missing = required - tables
     if missing:

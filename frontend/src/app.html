@@ -17,7 +17,7 @@
               <div class="inline">
                 <button type="button" (click)="verify()" [disabled]="busy()">Verify with UniFi</button>
                 <button class="button" type="button" (click)="load()" [disabled]="loading()">
-                  <span class="icon refresh" aria-hidden="true"></span>{{ loading() ? 'Refreshing…' : 'Refresh' }}
+                  <nw-icon name="refresh" />{{ loading() ? 'Refreshing…' : 'Refresh' }}
                 </button>
               </div>
             </div>
@@ -32,7 +32,7 @@
                 <button class="stat" type="button"
                   [attr.aria-pressed]="stat.field ? param(stat.field) === stat.value : !param('status') && !param('online') && !param('q') && !param('conn') && !param('owner')"
                   (click)="showOnly(stat.field, stat.value)">
-                  <span class="stat-icon" [class]="'stat-icon ' + stat.tone"><span [class]="'icon ' + stat.icon" aria-hidden="true"></span></span>
+                  <span class="stat-icon" [class]="'stat-icon ' + stat.tone"><nw-icon [name]="stat.icon" /></span>
                   <span class="stat-label">{{ stat.label }}</span><strong>{{ stat.count }}</strong>
                 </button>
               }
@@ -47,12 +47,12 @@
               </div>
               <div class="filters inventory-filters">
                 <label class="search-field">Search devices
-                  <span class="search-input"><span class="icon search" aria-hidden="true"></span>
+                  <span class="search-input"><nw-icon name="search" />
                   <input type="search" placeholder="Name, MAC, IP or network" [value]="param('q')" (input)="setParam('q', $any($event.target).value, true)"></span>
                 </label>
                 <button class="filter-toggle" type="button" [attr.aria-expanded]="filtersExpanded()"
                   aria-controls="device-filters" (click)="filtersExpanded.update(value => !value)">
-                  <span class="icon settings" aria-hidden="true"></span> Filters
+                  <nw-icon name="settings" /> Filters
                   @if (activeFilterCount()) { <span class="badge">{{ activeFilterCount() }}</span> }
                 </button>
                 <div id="device-filters" class="filter-options" [class.expanded]="filtersExpanded()">
@@ -92,7 +92,7 @@
                     @for (device of visibleDevices(); track device.mac) {
                       <tr role="row">
                         <td role="cell"><a class="device-link" [href]="deviceUrl(device.mac)">
-                          <span class="device-icon"><span [class]="device.connection_type === 'wired' ? 'icon devices' : 'icon wifi'" aria-hidden="true"></span></span>
+                          <span class="device-icon"><nw-icon [name]="device.connection_type === 'wired' ? 'devices' : 'wifi'" /></span>
                           <span class="device-identity"><strong>{{ deviceName(device) }}</strong><small class="mono">{{ device.mac }}</small></span>
                         </a></td>
                         <td role="cell"><span [class]="'badge ' + device.status">{{ statusLabels[device.status] }}</span>
@@ -112,7 +112,7 @@
                 }
               } @else {
                 <div class="empty">
-                  <span class="empty-icon icon devices" aria-hidden="true"></span>
+                  <span class="empty-icon"><nw-icon name="devices" /></span>
                   <h3>{{ devices().length ? 'No devices match' : 'No devices yet' }}</h3>
                   <p>{{ devices().length ? 'Try a different search or clear your filters.' : 'Devices appear here after Netwatch receives network sightings.' }}</p>
                   @if (devices().length) { <button type="button" (click)="clearFilters()">Clear filters</button> }
@@ -222,7 +222,7 @@
             <div class="page-heading"><div><h1>Networks</h1><p>See what’s connected and which approved devices can return.</p></div>
               <div class="inline">
                 <button class="button" type="button" (click)="load()" [disabled]="loading()">
-                  <span class="icon refresh" aria-hidden="true"></span>{{ loading() ? 'Refreshing…' : 'Refresh' }}
+                  <nw-icon name="refresh" />{{ loading() ? 'Refreshing…' : 'Refresh' }}
                 </button>
                 <a class="button" href="/policies">{{ isAdmin() ? 'Manage policies' : 'View policies' }}</a>
               </div></div>
@@ -302,7 +302,7 @@
             <div class="page-heading"><div><h1>Activity</h1><p>Investigate network sightings and policy decisions.</p></div></div>
             <nav class="tabbar" aria-label="Activity views"><a href="/history" aria-current="page">Sightings</a><a href="/mqtt">MQTT events</a></nav>
             <section class="panel">
-              <div class="panel-top"><div><h2>Recent sightings</h2><p>Up to 200 recorded connections, disconnections and roams.</p></div></div>
+              <div class="panel-top"><div><h2>Recent sightings</h2><p>Connections, disconnections and roams, newest first.</p></div></div>
               <form class="filters history-filter" (submit)="applyHistory($event)">
                 <label>Filter by MAC<input name="mac" [value]="param('mac')" placeholder="aa:bb:cc:dd:ee:ff"></label><button class="primary">Apply filter</button>
                 @if (param('mac')) { <a class="button" href="/history">Clear</a> }
@@ -317,6 +317,10 @@
                   </div>
                 } @empty { <div class="empty"><h3>{{ param('mac') ? 'No matching sightings' : 'No sightings recorded' }}</h3></div> }
               }
+              @if (mutationError()) { <p class="message bad" role="alert">{{ mutationError() }}</p> }
+              @if (older() && !loading()) {
+                <div class="panel-bottom"><button type="button" [disabled]="busy()" (click)="loadOlder()">{{ busy() ? 'Loading…' : 'Show older' }}</button></div>
+              }
             </section>
           }
 
@@ -324,7 +328,7 @@
             <div class="page-heading"><div><h1>Activity</h1><p>Investigate network sightings and policy decisions.</p></div></div>
             <nav class="tabbar" aria-label="Activity views"><a href="/history">Sightings</a><a href="/mqtt" aria-current="page">MQTT events</a></nav>
             <section class="panel">
-              <div class="panel-top"><div><h2>MQTT events</h2><p>{{ filteredActions().length }} of {{ actions().length }} policy events in the last 48 hours</p></div>
+              <div class="panel-top"><div><h2>MQTT events</h2><p>What Netwatch decided and did, newest first.</p></div>
               @if (param('q') || param('event') || param('network')) { <button class="quiet" type="button" (click)="clearFilters()">Clear filters</button> }</div>
               <div class="filters">
                 <label>Search events<input type="search" [value]="param('q')" placeholder="Device name or MAC" (input)="setParam('q', $any($event.target).value, true)"></label>
@@ -335,7 +339,7 @@
                   <option value="" [selected]="!param('network')">All networks</option>@for (network of mqttNetworks(); track network) { <option [value]="network" [selected]="param('network') === network">{{ network }}</option> }
                 </select></label>
               </div>
-              @for (action of filteredActions(); track action.id) {
+              @for (action of actions(); track action.id) {
                 <div class="activity-row">
                   <div>
                     @if (names().has(action.mac)) { <a [href]="deviceUrl(action.mac)"><strong>{{ names().get(action.mac) }}</strong></a> }
@@ -346,7 +350,11 @@
                     <small>{{ action.ssid || 'Unknown network' }}{{ action.reason ? ' · ' + action.reason : '' }}{{ action.context['source'] ? ' · via ' + action.context['source'] : '' }}</small></div>
                   <time [attr.datetime]="action.created_at">{{ action.created_at | date:'medium' }}</time>
                 </div>
-              } @empty { <div class="empty"><h3>{{ actions().length ? 'No matching events' : 'No recent MQTT events' }}</h3></div> }
+              } @empty { <div class="empty"><h3>{{ loading() ? 'Loading events…' : param('q') || param('event') || param('network') ? 'No matching events' : 'No MQTT events yet' }}</h3></div> }
+              @if (mutationError()) { <p class="message bad" role="alert">{{ mutationError() }}</p> }
+              @if (older() && !loading()) {
+                <div class="panel-bottom"><button type="button" [disabled]="busy()" (click)="loadOlder()">{{ busy() ? 'Loading…' : 'Show older' }}</button></div>
+              }
             </section>
           }
         }

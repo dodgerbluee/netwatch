@@ -13,7 +13,7 @@ import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from netwatch.db.models import Invite, OAuthState, PendingLink, Session, User
@@ -105,6 +105,9 @@ def _removed(result: Any) -> int:
 
 
 async def revoke_session(session: AsyncSession, token: str) -> None:
+    """Sign out. Connecting single sign-on that was started before it cannot be finished."""
+    owner = select(Session.user_id).where(Session.token == token_hash(token)).scalar_subquery()
+    await session.execute(delete(OAuthState).where(OAuthState.link_user_id == owner))
     await session.execute(delete(Session).where(Session.token == token_hash(token)))
 
 

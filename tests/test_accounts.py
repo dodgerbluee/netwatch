@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import sqlite3
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, text
@@ -146,13 +147,27 @@ async def test_session_tokens_are_stored_hashed_and_expire_when_idle(app):
         assert (await client.get("/api/ui/session", headers=accept)).status_code == 401
 
 
+def png(width, height):
+    """Only the start of one. Nothing here looks further."""
+    size = width.to_bytes(4) + height.to_bytes(4)
+    return b"\x89PNG\r\n\x1a\n" + (13).to_bytes(4) + b"IHDR" + size + b"\x08\x02\0\0\0"
+
+
+def jpeg(width, height):
+    size = height.to_bytes(2) + width.to_bytes(2)
+    return b"\xff\xd8\xff\xe0\0\x04ab\xff\xc2\0\x11\x08" + size + b"\x03" + bytes(9)
+
+
 async def test_pictures_are_checked(app):
     async with browser(app) as client:
         await login(client, "viewer")
         url = "/api/ui/account/avatar"
         assert (await client.put(url, content=b"<svg onload=alert(1)>")).status_code == 400
         assert (await client.put(url, content=b"\x89PNG" + b"0" * 300_000)).status_code == 413
-        assert (await client.put(url, content=b"\x89PNG\r\n")).is_success
+        for data in (b"\x89PNG\r\n", png(257, 1), png(1, 60_000), jpeg(300, 300), png(0, 9)):
+            assert (await client.put(url, content=data)).status_code == 400
+        assert (await client.put(url, content=jpeg(256, 256))).is_success
+        assert (await client.put(url, content=png(256, 256))).is_success
         picture = (await client.get("/api/ui/session")).json()["user"]["avatar"]
         assert (await client.get(picture)).headers["content-type"] == "image/png"
         assert (await client.delete(url)).is_success
@@ -323,16 +338,20 @@ async def test_upgrade_keeps_sessions_and_settings_and_backs_up(tmp_path):
     async with session_scope() as session:
         session.add(User(id=1, username="alex", is_admin=True))
     await dispose_engine()
+    now = datetime.now(UTC)
+    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S.%f")
+    recently = (now - timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S.%f")
     with sqlite3.connect(settings.db_path) as conn:
-        conn.executescript("""
+        conn.executescript(f"""
             ALTER TABLE users DROP COLUMN oidc_issuer;
             ALTER TABLE oauth_states DROP COLUMN link_user_id;
             DROP TABLE avatars;
             DELETE FROM app_config;
-            INSERT INTO app_config VALUES
-              ('mqtt', '{"host": "mqtt.example.com", "password": "plain"}', '2026-01-01 00:00:00');
-            INSERT INTO sessions VALUES ('old-token', 1, '2026-01-01 00:00:00',
-              '2099-01-01 00:00:00', '', '', '2026-01-01 00:00:00');
+            INSERT INTO app_config VALUES ('mqtt',
+              '{{"host": "mqtt.example.com", "password": "plain"}}', '2026-01-01 00:00:00');
+            INSERT INTO sessions VALUES
+              ('old-token', 1, '{yesterday}', '2099-01-01 00:00:00', '', '',
+              '{recently}');
             PRAGMA user_version = 0;
         """)
     settings = Settings(boot=BootSettings(_env_file=None, data_dir=tmp_path))
@@ -341,7 +360,7 @@ async def test_upgrade_keeps_sessions_and_settings_and_backs_up(tmp_path):
         async with session_scope() as session:
             assert await session.scalar(text("PRAGMA user_version")) == migrate.LATEST
         await dispose_engine()
-    assert (settings.auth.session_lifetime_days, settings.auth.session_idle_hours) == (30, 0)
+    assert (settings.auth.session_lifetime_days, settings.auth.session_idle_hours) == (7, 12)
     assert settings.mqtt.password == "plain"
     backups = list((tmp_path / "backups").iterdir())
     assert len(backups) == 1

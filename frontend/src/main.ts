@@ -4,6 +4,7 @@ import { bootstrapApplication } from '@angular/platform-browser';
 import { Admin } from './admin';
 import { Api, messageOf } from './api';
 import { Device, DeviceForm, KINDS, Mutation, Policy, PolicyForm, hasNetwork, nameOf } from './devices';
+import { Icon, IconName } from './icon';
 import { Settings } from './settings';
 import { Shell } from './shell';
 import { Confirm, Row, ToastList, Toasts, closeModals, modalIsOpen } from './ui';
@@ -37,6 +38,13 @@ interface Action {
   created_at: string;
 }
 
+interface ActivityPage {
+  items: Sighting[] | Action[];
+  next: string | null;
+  kinds?: string[];
+  networks?: string[];
+}
+
 interface Detail {
   device: Device;
   sightings: Sighting[];
@@ -59,7 +67,7 @@ interface Confirmation {
 
 @Component({
   selector: 'nw-app',
-  imports: [Admin, Confirm, DatePipe, DeviceForm, NgTemplateOutlet, PolicyForm, Row, Settings, Shell, ToastList],
+  imports: [Admin, Confirm, DatePipe, DeviceForm, Icon, NgTemplateOutlet, PolicyForm, Row, Settings, Shell, ToastList],
   templateUrl: './app.html',
 })
 class App {
@@ -102,7 +110,7 @@ class App {
     if (!remembered) return this.devices();
     return this.devices().filter(d => d.remembered === (remembered === 'only'));
   });
-  readonly stats = computed(() => {
+  readonly stats = computed((): { label: string; count: number; field: string; value: string; icon: IconName; tone: string }[] => {
     const devices = this.scopedDevices();
     return [
       { label: 'Total devices', count: devices.length, field: '', value: '', icon: 'devices', tone: 'accent' },
@@ -146,16 +154,11 @@ class App {
     return this.scopedDevices().filter(d =>
       d.is_online && d.connection_type !== 'wired' && !ssids.has(d.last_ssid));
   });
-  readonly mqttKinds = computed(() => [...new Set(this.actions().map(a => a.kind))].sort());
-  readonly mqttNetworks = computed(() => [...new Set(this.actions().map(a => a.ssid).filter(Boolean))].sort());
-  readonly filteredActions = computed(() => {
-    const search = this.param('q').trim().toLowerCase();
-    return this.actions().filter(a =>
-      (!search || [this.names().get(a.mac), a.name, a.mac].some(value => value?.toLowerCase().includes(search))) &&
-      (!this.param('event') || a.kind === this.param('event')) &&
-      (!this.param('network') || a.ssid === this.param('network'))
-    );
-  });
+  readonly mqttKinds = signal<string[]>([]);
+  readonly mqttNetworks = signal<string[]>([]);
+  /** Where the next page of sightings or events starts, or null after the last one. */
+  readonly older = signal<string | null>(null);
+  private searching?: ReturnType<typeof setTimeout>;
 
   constructor() {
     document.title = `${this.headings[this.page] || 'Netwatch'} · Netwatch`;
@@ -169,9 +172,9 @@ class App {
         history.replaceState(null, '', wanted);
       }
       address = location.href;
-      const oldMac = this.param('mac');
+      const before = this.activityUrl();
       this.filters.set(new URLSearchParams(location.search));
-      if (this.page === '/history' && oldMac !== this.param('mac')) void this.load();
+      if (before !== this.activityUrl()) void this.load();
     })());
     addEventListener('pointerdown', () => address = location.href, true);
     addEventListener('keydown', () => address = location.href, true);
@@ -193,6 +196,14 @@ class App {
     else history.pushState(null, '', url);
     this.filters.set(params);
     this.pageLimit.set(50);
+    this.filterEvents(replace ? 250 : 0);
+  }
+
+  /** The server filters events, since the browser holds only some of them. */
+  private filterEvents(wait = 0): void {
+    if (this.page !== '/mqtt') return;
+    clearTimeout(this.searching);
+    this.searching = setTimeout(() => void this.load(), wait);
   }
 
   // Stat cards are views, not extra conditions: picking one replaces the other
@@ -214,6 +225,36 @@ class App {
     history.pushState(null, '', location.pathname);
     this.filters.set(new URLSearchParams());
     this.pageLimit.set(50);
+    this.filterEvents();
+  }
+
+  /** The address of the sightings or events that the filters ask for, or empty on other pages. */
+  private activityUrl(before = ''): string {
+    const names = { '/history': ['mac'], '/mqtt': ['q', 'event', 'network'] }[this.page];
+    if (!names) return '';
+    const query = new URLSearchParams(names.filter(name => this.param(name)).map(name => [name, this.param(name)]));
+    if (before) query.set('before', before);
+    return '/api/ui' + this.page + (query.size ? '?' + query : '');
+  }
+
+  async loadOlder(): Promise<void> {
+    const from = this.older();
+    if (!from || this.busy()) return;
+    const wanted = this.activityUrl();
+    this.busy.set(true);
+    this.mutationError.set('');
+    try {
+      const page = await this.api.request<ActivityPage>(this.activityUrl(from));
+      // The filters may have changed, or the list may have been loaded again.
+      if (wanted !== this.activityUrl() || this.older() !== from) return;
+      if (this.page === '/history') this.sightings.update(rows => [...rows, ...page.items as Sighting[]]);
+      else this.actions.update(rows => [...rows, ...page.items as Action[]]);
+      this.older.set(page.next);
+    } catch (error) {
+      this.mutationError.set(messageOf(error));
+    } finally {
+      this.busy.set(false);
+    }
   }
 
   readonly deviceName = nameOf;
@@ -253,19 +294,23 @@ class App {
       const detail = this.page === '/device'
         ? this.api.request<Detail>('/api/ui/device/' + this.path.slice('/device/'.length), options)
         : null;
-      const query = this.param('mac') ? '?mac=' + encodeURIComponent(this.param('mac')) : '';
-      const sightings = this.page === '/history'
-        ? this.api.request<Sighting[]>('/api/ui/history' + query, options) : [];
-      const actions = this.page === '/mqtt' ? this.api.request<Action[]>('/api/ui/mqtt', options) : [];
-      const [inventory, device, history, events] = await Promise.all([
-        this.api.request<Inventory>('/api/ui/inventory', options), detail, sightings, actions,
+      const activity = this.activityUrl();
+      const [inventory, device, rows] = await Promise.all([
+        this.api.request<Inventory>('/api/ui/inventory', options), detail,
+        activity ? this.api.request<ActivityPage>(activity, options) : null,
         this.api.refreshSession(controller.signal),
       ]);
       if (controller.signal.aborted) return;
       this.inventory.set(inventory);
       this.detail.set(device);
-      this.sightings.set(history);
-      this.actions.set(events);
+      if (activity) this.mutationError.set('');
+      if (this.page === '/history') this.sightings.set(rows!.items as Sighting[]);
+      if (this.page === '/mqtt') {
+        this.actions.set(rows!.items as Action[]);
+        this.mqttKinds.set(rows!.kinds ?? []);
+        this.mqttNetworks.set(rows!.networks ?? []);
+      }
+      this.older.set(rows?.next ?? null);
       const linked = this.isAdmin() && this.page === '/policies' && inventory.policies.find(policy => policy.ssid === this.param('ssid'));
       if (linked) {
         this.setParam('ssid', '', true);

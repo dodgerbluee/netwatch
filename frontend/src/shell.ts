@@ -1,19 +1,20 @@
 import { Component, ElementRef, computed, inject, viewChildren } from '@angular/core';
 import { NgTemplateOutlet } from '@angular/common';
 import { Api, messageOf } from './api';
+import { Icon, IconName } from './icon';
 import { isDark, setTheme } from './theme';
 import { Toasts } from './ui';
 
 @Component({
   selector: 'nw-avatar',
   inputs: ['name', 'url'],
-  template: `@if (url) { <img [src]="url" alt=""> } @else { <span aria-hidden="true">{{ name.slice(0, 1).toUpperCase() }}</span> }`,
+  template: `@if (url) { <img [src]="url" alt=""> } @else { <span aria-hidden="true" [attr.data-initial]="name.slice(0, 1).toUpperCase()"></span> }`,
 })
 export class Avatar { name = ''; url = ''; }
 
 @Component({
   selector: 'nw-shell',
-  imports: [Avatar, NgTemplateOutlet],
+  imports: [Avatar, Icon, NgTemplateOutlet],
   host: { '(document:pointerdown)': 'closeMenus($event)', '(window:pageshow)': 'closeMenus()' },
   template: `
     <a class="skip" href="#main">Skip to content</a>
@@ -31,32 +32,32 @@ export class Avatar { name = ''; url = ''; }
             <span class="chevron" aria-hidden="true"></span>
           </summary>
           <div class="account-menu">
-            <button type="button" (click)="switchTheme()"><span class="icon sun" aria-hidden="true"></span>{{ dark() ? 'Light mode' : 'Dark mode' }}</button>
-            <a href="/settings" [attr.aria-current]="path.startsWith('/settings') ? 'page' : null"><span class="icon settings" aria-hidden="true"></span>Settings</a>
+            <button type="button" (click)="switchTheme()"><nw-icon name="sun" />{{ dark() ? 'Light mode' : 'Dark mode' }}</button>
+            <a href="/settings" [attr.aria-current]="path.startsWith('/settings') ? 'page' : null"><nw-icon name="settings" />Settings</a>
             @if (session.user.is_admin) {
-              <a href="/admin" [attr.aria-current]="path.startsWith('/admin') ? 'page' : null"><span class="icon shield" aria-hidden="true"></span>Admin</a>
+              <a href="/admin" [attr.aria-current]="path.startsWith('/admin') ? 'page' : null"><nw-icon name="shield" />Admin</a>
             }
             <hr>
-            <button type="button" (click)="signOut()"><span class="icon leave" aria-hidden="true"></span>Sign out</button>
+            <button type="button" (click)="signOut()"><nw-icon name="leave" />Sign out</button>
             <div class="release">
-              <a [href]="repository()" target="_blank" rel="noopener noreferrer" aria-label="Netwatch on GitHub"><span class="icon github" aria-hidden="true"></span>GitHub</a>
-              <a class="version" [href]="session.releases_url" target="_blank" rel="noopener noreferrer" [attr.aria-label]="'Version ' + session.version + ', release notes'">{{ session.version }}<span class="icon tag" aria-hidden="true"></span></a>
+              <a [href]="repository()" target="_blank" rel="noopener noreferrer" aria-label="Netwatch on GitHub"><nw-icon name="github" />GitHub</a>
+              <a class="version" [href]="session.releases_url" target="_blank" rel="noopener noreferrer" [attr.aria-label]="'Version ' + session.version + ', release notes'">{{ session.version }}<nw-icon name="tag" /></a>
             </div>
           </div>
         </details>
       }
       <details #menu class="mobile-nav" (keydown.escape)="escape($event)">
-        <summary><span class="icon menu" aria-hidden="true"></span><span class="sr-only">Menu</span></summary>
+        <summary><nw-icon name="menu" /><span class="sr-only">Menu</span></summary>
         <nav class="nav" aria-label="Mobile navigation"><ng-container [ngTemplateOutlet]="links" /></nav>
       </details>
     </aside>
     @if (session(); as session) {
-      <div class="mobile-enforcement" [class.enabled]="session.enforcement"><span class="dot" aria-hidden="true"></span>{{ enforcement() }}</div>
+      <aside class="mobile-enforcement" aria-label="Enforcement" [class.enabled]="session.enforcement"><span class="dot" aria-hidden="true"></span>{{ enforcement() }}</aside>
     }
     <ng-content />
     <ng-template #links>
       @for (link of navigation; track link.url) {
-        <a [href]="link.url" [attr.aria-current]="link.url === section ? 'page' : null"><span [class]="'icon ' + link.icon" aria-hidden="true"></span>{{ link.label }}</a>
+        <a [href]="link.url" [attr.aria-current]="link.url === section ? 'page' : null"><nw-icon [name]="link.icon" />{{ link.label }}</a>
       }
     </ng-template>`,
 })
@@ -66,7 +67,7 @@ export class Shell {
   private readonly menus = viewChildren<ElementRef<HTMLDetailsElement>>('menu');
   readonly path = location.pathname.replace(/\/$/, '') || '/';
   readonly section = this.path === '/mqtt' ? '/history' : this.path.startsWith('/device/') ? '/' : this.path;
-  readonly navigation = [
+  readonly navigation: { url: string; label: string; icon: IconName }[] = [
     { url: '/', label: 'Devices', icon: 'devices' },
     { url: '/networks', label: 'Networks', icon: 'wifi' },
     { url: '/policies', label: 'Policies', icon: 'shield' },
